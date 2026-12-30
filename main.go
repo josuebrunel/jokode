@@ -554,6 +554,13 @@ func run() error {
 	if limit <= 0 {
 		limit = 128_000
 	}
+
+	agentsMD := loadAgentsMD(root)
+	systemPrompt := "You are a concise coding agent. Read files before editing them. Use the tools to do the work."
+	if agentsMD != "" {
+		systemPrompt += "\n\nProject notes (AGENTS.md):\n" + agentsMD
+	}
+
 	agent := &Agent{
 		baseURL:      strings.TrimRight(env("OPENAI_BASE_URL", "https://api.openai.com/v1"), "/"),
 		key:          os.Getenv("OPENAI_API_KEY"),
@@ -561,13 +568,25 @@ func run() error {
 		effort:       os.Getenv("EFFORT"),
 		root:         root,
 		contextLimit: limit,
-		history:      []Message{{Role: "system", Content: "You are a concise coding agent. " +
-			"Read files before editing them. Use the tools to do the work."}},
+		history:      []Message{{Role: "system", Content: systemPrompt}},
 	}
 	p := tea.NewProgram(newModel(agent))
 	agent.send = p.Send
 	_, err = p.Run()
 	return err
+}
+
+func loadAgentsMD(root *os.Root) string {
+	const maxLen = 4000
+	b, err := root.ReadFile("AGENTS.md")
+	if err != nil {
+		return ""
+	}
+	content := string(b)
+	if len(content) > maxLen {
+		content = content[:maxLen] + "\n[truncated]"
+	}
+	return content
 }
 
 func main() {
