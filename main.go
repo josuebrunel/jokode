@@ -197,7 +197,7 @@ type (
 	}
 	doneMsg    struct{ err error }
 	thoughtMsg struct{}
-	usageMsg   struct{ total, prompt, cached int }
+	usageMsg   struct{ total, prompt, cached, output int }
 )
 
 type Agent struct {
@@ -206,6 +206,14 @@ type Agent struct {
 	root                *os.Root
 	history             []Message
 	send                func(tea.Msg)
+
+	// Token accounting
+	sessionPromptTokens int
+	sessionCachedTokens int
+	sessionOutputTokens int
+	turnPromptTokens    int
+	turnCachedTokens    int
+	turnOutputTokens    int
 }
 
 // stream does one model turn, forwarding text deltas as they arrive.
@@ -281,7 +289,14 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 			return msg, errors.New(chunk.Error.Message)
 		}
 		if u := chunk.Usage; u != nil {
-			a.send(usageMsg{u.Total, u.Prompt, u.Details.Cached})
+			outputTokens := u.Total - u.Prompt
+			a.turnPromptTokens = u.Prompt
+			a.turnCachedTokens = u.Details.Cached
+			a.turnOutputTokens = outputTokens
+			a.sessionPromptTokens += u.Prompt
+			a.sessionCachedTokens += u.Details.Cached
+			a.sessionOutputTokens += outputTokens
+			a.send(usageMsg{u.Total, u.Prompt, u.Details.Cached, outputTokens})
 		}
 		if len(chunk.Choices) == 0 {
 			continue
@@ -370,10 +385,22 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 func (a *Agent) Run(ctx context.Context, prompt string) {
 	a.history = append(a.history, Message{Role: "user", Content: prompt})
 	for range 25 { // hard cap on turns
+		a.turnPromptTokens = 0
+		a.turnCachedTokens = 0
+		a.turnOutputTokens = 0
 		msg, err := a.stream(ctx)
 		if err != nil {
 			a.send(doneMsg{err})
 			return
+		}
+		// Send turn-level token summary
+		if a.turnPromptTokens > 0 || a.turnOutputTokens > 0 {
+			a.send(usageMsg{
+				total:   a.turnPromptTokens + a.turnOutputTokens,
+				prompt:  a.turnPromptTokens,
+				cached:  a.turnCachedTokens,
+				output:  a.turnOutputTokens,
+			})
 		}
 		a.history = append(a.history, msg)
 		if len(msg.ToolCalls) == 0 {

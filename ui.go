@@ -102,6 +102,7 @@ type model struct {
 	title, where  string
 	limit         int // context window, for the "% used" figure
 	usage         usageMsg
+	sessionUsage  usageMsg // accumulated session tokens
 	run, frame    int
 	started       time.Time
 	chars         int // streamed this run, for the live token estimate
@@ -274,6 +275,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case usageMsg:
 		m.usage = msg
+		// Accumulate session totals (only count prompt tokens once per turn)
+		if msg.prompt > 0 {
+			m.sessionUsage.prompt += msg.prompt
+			m.sessionUsage.cached += msg.cached
+		}
+		m.sessionUsage.output += msg.output
+		m.sessionUsage.total = m.sessionUsage.prompt + m.sessionUsage.output
 		return m, nil
 	case approvalMsg:
 		m.pending = &msg
@@ -364,8 +372,11 @@ func (m *model) status() string {
 			strings.Repeat("·", pos)+"■■■"+strings.Repeat("·", 5-pos)) +
 			text.Render("  esc") + muted.Render(" interrupt")
 	}
-	right := muted.Render(fmt.Sprintf("%s (%d%%) · %d%% cache  ",
-		kilo(m.usage.total), pct(m.usage.total, m.limit), pct(m.usage.cached, m.usage.prompt))) +
+	// Show turn tokens and session tokens
+	turn := fmt.Sprintf("turn: %s/%s", kilo(m.usage.prompt), kilo(m.usage.output))
+	sess := fmt.Sprintf("session: %s/%s", kilo(m.sessionUsage.prompt), kilo(m.sessionUsage.output))
+	cache := fmt.Sprintf("%d%% cached", pct(m.sessionUsage.cached, m.sessionUsage.prompt))
+	right := muted.Render(fmt.Sprintf("%s · %s · %s  ", turn, sess, cache)) +
 		text.Render("ctrl+o") + muted.Render(" details")
 	gap := max(m.mainW()-lipgloss.Width(left)-lipgloss.Width(right), 1)
 	return left + strings.Repeat(" ", gap) + right
@@ -378,9 +389,9 @@ func (m *model) sidebar() string {
 	lines := []string{
 		head.Render(short(m.title, w)), "",
 		head.Render("Context"),
-		body.Render(fmt.Sprintf("%d tokens", m.usage.total)),
-		body.Render(fmt.Sprintf("%d%% used", pct(m.usage.total, m.limit))),
-		body.Render(fmt.Sprintf("%d%% cached", pct(m.usage.cached, m.usage.prompt))), "",
+		body.Render(fmt.Sprintf("Turn: %s in / %s out", kilo(m.usage.prompt), kilo(m.usage.output))),
+		body.Render(fmt.Sprintf("Session: %s in / %s out", kilo(m.sessionUsage.prompt), kilo(m.sessionUsage.output))),
+		body.Render(fmt.Sprintf("%d%% used, %d%% cached", pct(m.sessionUsage.total, m.limit), pct(m.sessionUsage.cached, m.sessionUsage.prompt))), "",
 		head.Render("Tools"),
 	}
 	for _, t := range []struct{ name, note string }{
