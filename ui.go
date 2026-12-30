@@ -313,6 +313,13 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 		return tea.Quit
 	case "/exit":
 		return tea.Quit
+	case "/init":
+		m.blocks = nil
+		m.agent.history = []Message{m.agent.history[0]} // Keep system prompt
+		m.sessionUsage = usageMsg{}
+		m.title = "New session"
+		m.add("meta", "Session initialized")
+		return nil
 	default:
 		m.add("warn", fmt.Sprintf("Unknown command: %s", parts[0]))
 		return nil
