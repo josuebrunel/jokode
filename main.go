@@ -122,7 +122,17 @@ func runTool(ctx context.Context, root *os.Root, name string, a toolArgs) (strin
 		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 		cmd.WaitDelay = 2 * time.Second
 		out, err := cmd.CombinedOutput()
-		return string(out), err
+		exitCode := 0
+		if err != nil {
+			if ee, ok := err.(*exec.ExitError); ok {
+				exitCode = ee.ExitCode()
+			} else {
+				exitCode = 1
+			}
+		}
+		filtered, _ := filterOutput(a.Command, string(out), exitCode)
+		ensureGitignore()
+		return filtered, err
 	}
 	return "", fmt.Errorf("unknown tool %q", name)
 }
