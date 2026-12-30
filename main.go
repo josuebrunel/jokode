@@ -47,6 +47,8 @@ type toolArgs struct {
 	Content string `json:"content"`
 	Old     string `json:"old"`
 	New     string `json:"new"`
+	Offset  int    `json:"offset,omitempty"`
+	Limit   int    `json:"limit,omitempty"`
 }
 
 func tool(name, desc string, params ...string) map[string]any {
@@ -61,7 +63,7 @@ func tool(name, desc string, params ...string) map[string]any {
 }
 
 var tools = []any{
-	tool("read", "Read a file (path relative to the project root).", "path"),
+	tool("read", "Read a file (path relative to the project root). Optional offset and limit for paging.", "path", "offset", "limit"),
 	tool("write", "Create or overwrite a file.", "path", "content"),
 	tool("edit", "Replace one exact, unique occurrence of old with new.", "path", "old", "new"),
 	tool("bash", "Run a shell command in the project root.", "command"),
@@ -82,7 +84,10 @@ func runTool(ctx context.Context, root *os.Root, name string, a toolArgs) (strin
 	switch name {
 	case "read":
 		b, err := root.ReadFile(a.Path)
-		return string(b), err
+		if err != nil {
+			return "", err
+		}
+		return formatRead(string(b), a.Offset, a.Limit), nil
 	case "write":
 		return "written", root.WriteFile(a.Path, []byte(a.Content), 0o644)
 	case "edit":
@@ -108,6 +113,33 @@ func runTool(ctx context.Context, root *os.Root, name string, a toolArgs) (strin
 		return string(out), err
 	}
 	return "", fmt.Errorf("unknown tool %q", name)
+}
+
+// formatRead returns a paged, line-numbered view of the file content.
+func formatRead(content string, offset, limit int) string {
+	lines := strings.Split(content, "\n")
+	total := len(lines)
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= total {
+		return fmt.Sprintf("(file has %d lines; offset %d is past the end)", total, offset)
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	var b strings.Builder
+	for i := offset; i < end; i++ {
+		b.WriteString(fmt.Sprintf("%6d\t%s\n", i+1, lines[i]))
+	}
+	if end < total {
+		b.WriteString(fmt.Sprintf("\n... %d more lines (use offset %d to continue)", total-end, end))
+	}
+	return b.String()
 }
 
 // ---------------------------------------------------------------- agent loop
