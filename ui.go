@@ -217,8 +217,13 @@ func (m *model) render() {
 	}
 	flush()
 	if m.pending != nil {
+		prompt := m.pending.prompt
+		// If we have diff info, re-render with actual width
+		if m.pending.diffInfo != nil {
+			prompt = FormatDiffForApproval(*m.pending.diffInfo, m.mainW())
+		}
 		out = append(out, warn.Render("  Allow this? [y/n]"),
-			text.PaddingLeft(2).Width(m.mainW()).Render(clean(m.pending.prompt)))
+			text.PaddingLeft(2).Width(m.mainW()).Render(clean(prompt)))
 	}
 	m.view.SetContent(strings.Join(out, "\n\n"))
 	if follow {

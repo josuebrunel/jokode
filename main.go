@@ -210,8 +210,9 @@ type (
 	deltaMsg    string
 	toolMsg     string
 	approvalMsg struct {
-		prompt string
-		reply  chan bool
+		prompt     string
+		reply      chan bool
+		diffInfo   *DiffInfo // Diff information for display
 	}
 	doneMsg    struct{ err error }
 	thoughtMsg struct{}
@@ -379,18 +380,44 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 
 	// Tools that need approval (modify files)
 	needsApproval := name == "write" || name == "edit" || name == "bash"
+	var diffInfo *DiffInfo
 	if needsApproval {
-		detail := summary
+		startTime := time.Now()
+		var detail string
 		switch name {
 		case "write":
-			detail += "\n" + args.Content
+			// For write, show the new file content as a diff (all additions)
+			diff := GenerateDiff("", args.Content, args.Path)
+			diffInfo = &DiffInfo{
+				Diff:      diff,
+				ToolName:  name,
+				Path:      args.Path,
+				StartTime: startTime,
+				IsNewFile: true,
+			}
+			detail = FormatDiffForApproval(*diffInfo, 80) // Will be re-rendered by UI with actual width
 		case "edit":
-			detail += "\n--- old\n" + args.Old + "\n+++ new\n" + args.New
+			// For edit, we need to read the file first to get old content
+			b, err := a.root.ReadFile(args.Path)
+			if err != nil {
+				return "error reading file: " + err.Error()
+			}
+			oldContent := string(b)
+			newContent := strings.Replace(oldContent, args.Old, args.New, 1)
+			diff := GenerateDiff(oldContent, newContent, args.Path)
+			diffInfo = &DiffInfo{
+				Diff:      diff,
+				ToolName:  name,
+				Path:      args.Path,
+				StartTime: startTime,
+				IsNewFile: false,
+			}
+			detail = FormatDiffForApproval(*diffInfo, 80)
 		case "bash":
-			detail += "\n[Warning: bash can modify files outside the project]"
+			detail = summary + "\n[Warning: bash can modify files outside the project]"
 		}
 		reply := make(chan bool, 1)
-		a.send(approvalMsg{prompt: detail, reply: reply})
+		a.send(approvalMsg{prompt: detail, reply: reply, diffInfo: diffInfo})
 		select {
 		case ok := <-reply:
 			if !ok {
