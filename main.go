@@ -71,6 +71,8 @@ var tools = []any{
 	tool("write", "Create or overwrite a file.", "path", "content"),
 	tool("edit", "Replace one exact, unique occurrence of old with new.", "path", "old", "new"),
 	tool("bash", "Run a shell command in the project root.", "command"),
+	tool("search", "Search the web (DuckDuckGo). Returns up to 5 results with title, URL, snippet.", "query"),
+	tool("fetch", "Fetch a URL and extract content as Markdown. With query, returns best matching passages. Without query, returns first 4000 chars.", "url", "query", "offset"),
 }
 
 const maxOutput = 30_000
@@ -143,6 +145,12 @@ func runTool(ctx context.Context, root *os.Root, name string, a toolArgs, planMo
 		filtered, _ := filterOutput(a.Command, string(out), exitCode)
 		ensureGitignore()
 		return filtered, err
+	case "search":
+		// search uses Command field for query
+		return runWebTool(ctx, name, toolArgs{Command: a.Command})
+	case "fetch":
+		// fetch uses Path for URL, Old for query, Offset for offset
+		return runWebTool(ctx, name, toolArgs{Path: a.Path, Old: a.Old, Offset: a.Offset})
 	}
 	return "", fmt.Errorf("unknown tool %q", name)
 }
@@ -369,13 +377,17 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 	summary := name + " " + args.Path + args.Command
 	a.send(toolMsg(summary))
 
-	if name != "read" {
+	// Tools that need approval (modify files)
+	needsApproval := name == "write" || name == "edit" || name == "bash"
+	if needsApproval {
 		detail := summary
 		switch name {
 		case "write":
 			detail += "\n" + args.Content
 		case "edit":
 			detail += "\n--- old\n" + args.Old + "\n+++ new\n" + args.New
+		case "bash":
+			detail += "\n[Warning: bash can modify files outside the project]"
 		}
 		reply := make(chan bool, 1)
 		a.send(approvalMsg{prompt: detail, reply: reply})

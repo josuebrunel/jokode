@@ -108,12 +108,12 @@ func keepErrorLines(output string) string {
 	}
 	if len(kept) > 0 && len(kept) < len(lines) {
 		// Append error summary if we filtered
-		return output + "\n\n[errors detected: " + strings.Join(kept[:min(len(kept), 5)], "; ") + "]"
+		return output + "\n\n[errors detected: " + strings.Join(kept[:Min(len(kept), 5)], "; ") + "]"
 	}
 	return output
 }
 
-func min(a, b int) int {
+func Min(a, b int) int {
 	if a < b {
 		return a
 	}
