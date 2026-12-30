@@ -1,4 +1,4 @@
-// mini: a tiny coding agent TUI. One file, stdlib plus Charm v2.
+// jokod: a tiny coding agent TUI. One file, stdlib plus Charm v2.
 // Talks to any OpenAI-compatible /chat/completions endpoint. Linux and macOS.
 package main
 

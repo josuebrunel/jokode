@@ -1,4 +1,4 @@
-# Task: finish `mini`, a slim, token-saving coding agent in Go
+# Task: finish `jokod`, a slim, token-saving coding agent in Go
 
 ## Context
 This directory holds `main.go` (LLM client, tools, agent loop) and `ui.go`
