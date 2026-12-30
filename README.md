@@ -70,7 +70,6 @@ go run github.com/josuebrunel/jokod
 | `/sessions` | List saved sessions |
 | `/resume <id>` | Resume a session |
 | `/search <words>` | Search message history |
-| `/quit` | Exit |
 
 ## Architecture
 
