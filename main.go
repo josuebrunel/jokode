@@ -95,10 +95,22 @@ func runTool(ctx context.Context, root *os.Root, name string, a toolArgs) (strin
 		if err != nil {
 			return "", err
 		}
-		if n := strings.Count(string(b), a.Old); a.Old == "" || n != 1 {
-			return "", fmt.Errorf("old must match exactly once, matched %d times", n)
+		content := string(b)
+		if a.Old == "" {
+			return "", fmt.Errorf("old cannot be empty")
 		}
-		out := strings.Replace(string(b), a.Old, a.New, 1)
+		matches := findAllMatches(content, a.Old)
+		if len(matches) == 0 {
+			return "", fmt.Errorf("old text not found in file")
+		}
+		if len(matches) > 1 {
+			var lines []string
+			for _, m := range matches {
+				lines = append(lines, fmt.Sprintf("  line %d", m.line))
+			}
+			return "", fmt.Errorf("old text matches %d times (not unique):\n%s", len(matches), strings.Join(lines, "\n"))
+		}
+		out := strings.Replace(content, a.Old, a.New, 1)
 		return "edited", root.WriteFile(a.Path, []byte(out), 0o644)
 	case "bash":
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -140,6 +152,27 @@ func formatRead(content string, offset, limit int) string {
 		b.WriteString(fmt.Sprintf("\n... %d more lines (use offset %d to continue)", total-end, end))
 	}
 	return b.String()
+}
+
+type matchLoc struct {
+	line int
+}
+
+func findAllMatches(content, substr string) []matchLoc {
+	var matches []matchLoc
+	lines := strings.Split(content, "\n")
+	for i, line := range lines {
+		idx := 0
+		for {
+			idx = strings.Index(line[idx:], substr)
+			if idx == -1 {
+				break
+			}
+			matches = append(matches, matchLoc{line: i + 1})
+			idx += len(substr)
+		}
+	}
+	return matches
 }
 
 // ---------------------------------------------------------------- agent loop
