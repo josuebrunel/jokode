@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -206,6 +207,7 @@ type Agent struct {
 	root                *os.Root
 	history             []Message
 	send                func(tea.Msg)
+	contextLimit        int // max tokens for context window
 
 	// Token accounting
 	sessionPromptTokens int
@@ -410,8 +412,122 @@ func (a *Agent) Run(ctx context.Context, prompt string) {
 		for _, tc := range msg.ToolCalls {
 			a.history = append(a.history, Message{Role: "tool", ToolCallID: tc.ID, Content: a.call(ctx, tc)})
 		}
+		// Prune history if we're at 70% of context limit
+		a.pruneHistory()
 	}
 	a.send(doneMsg{errors.New("stopped after 25 turns")})
+}
+
+// pruneHistory reduces history size when approaching context limit.
+// 1. First, stub old tool results (replace content with "[stubbed]") in one batch
+// 2. If still over limit, summarize older turns (user+assistant pairs)
+// Never separates a tool call from its result.
+func (a *Agent) pruneHistory() {
+	if a.contextLimit <= 0 {
+		return
+	}
+	threshold := a.contextLimit * 70 / 100
+	estimatedTokens := a.estimateHistoryTokens()
+	if estimatedTokens <= threshold {
+		return
+	}
+
+	// Phase 1: Stub old tool results (keep system prompt and recent turns intact)
+	// Find tool messages that are not in the last 3 tool-result pairs
+	toolIndices := []int{}
+	for i, msg := range a.history {
+		if msg.Role == "tool" {
+			toolIndices = append(toolIndices, i)
+		}
+	}
+
+	// Keep the last 3 tool results unstubbed
+	stubCount := len(toolIndices) - 3
+	if stubCount > 0 {
+		for i := 0; i < stubCount; i++ {
+			idx := toolIndices[i]
+			if a.history[idx].Content != "[stubbed]" {
+				a.history[idx].Content = "[stubbed]"
+			}
+		}
+		estimatedTokens = a.estimateHistoryTokens()
+		if estimatedTokens <= threshold {
+			return
+		}
+	}
+
+	// Phase 2: Summarize older turns (user+assistant pairs before the last 3)
+	// Find user messages that have assistant responses
+	type turn struct {
+		userIdx      int
+		assistantIdx int
+	}
+	var turns []turn
+	for i := 1; i < len(a.history); i++ { // skip system prompt at index 0
+		if a.history[i].Role == "user" {
+			// Find the next assistant message
+			for j := i + 1; j < len(a.history); j++ {
+				if a.history[j].Role == "assistant" {
+					turns = append(turns, turn{userIdx: i, assistantIdx: j})
+					i = j
+					break
+				}
+			}
+		}
+	}
+
+	// Keep last 3 turns, summarize the rest
+	summarizeCount := len(turns) - 3
+	if summarizeCount > 0 {
+		// Build summary of old turns
+		var summary strings.Builder
+		summary.WriteString("[Summary of earlier conversation: ")
+		for i := 0; i < summarizeCount; i++ {
+			t := turns[i]
+			userMsg := a.history[t.userIdx]
+			assistantMsg := a.history[t.assistantIdx]
+			summary.WriteString(fmt.Sprintf("User: %s; Assistant: %s; ", truncateStr(userMsg.Content, 100), truncateStr(assistantMsg.Content, 100)))
+		}
+		summary.WriteString("]")
+
+		// Replace old turns with summary
+		lastIdx := turns[summarizeCount-1].assistantIdx
+
+		newHistory := []Message{a.history[0]} // Keep system prompt
+		newHistory = append(newHistory, Message{Role: "user", Content: summary.String()})
+		// Add remaining turns
+		for i := summarizeCount; i < len(turns); i++ {
+			newHistory = append(newHistory, a.history[turns[i].userIdx])
+			newHistory = append(newHistory, a.history[turns[i].assistantIdx])
+		}
+		// Add any trailing messages (tool results after last assistant)
+		for i := lastIdx + 1; i < len(a.history); i++ {
+			newHistory = append(newHistory, a.history[i])
+		}
+		a.history = newHistory
+	}
+}
+
+func (a *Agent) estimateHistoryTokens() int {
+	total := 0
+	for _, msg := range a.history {
+		total += len(msg.Content) / 4 // rough estimate: 4 chars per token
+		total += len(msg.Reasoning) / 4
+		for _, tc := range msg.ToolCalls {
+			total += len(tc.Function.Name) / 4
+			total += len(tc.Function.Arguments) / 4
+		}
+	}
+	// Add estimated tool definitions overhead
+	total += 2000
+	return total
+}
+
+func truncateStr(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
 }
 
 // ---------------------------------------------------------------- main
@@ -434,13 +550,18 @@ func run() error {
 	}
 	defer root.Close()
 
+	limit, _ := strconv.Atoi(os.Getenv("CONTEXT"))
+	if limit <= 0 {
+		limit = 128_000
+	}
 	agent := &Agent{
-		baseURL: strings.TrimRight(env("OPENAI_BASE_URL", "https://api.openai.com/v1"), "/"),
-		key:     os.Getenv("OPENAI_API_KEY"),
-		model:   name,
-		effort:  os.Getenv("EFFORT"),
-		root:    root,
-		history: []Message{{Role: "system", Content: "You are a concise coding agent. " +
+		baseURL:      strings.TrimRight(env("OPENAI_BASE_URL", "https://api.openai.com/v1"), "/"),
+		key:          os.Getenv("OPENAI_API_KEY"),
+		model:        name,
+		effort:       os.Getenv("EFFORT"),
+		root:         root,
+		contextLimit: limit,
+		history:      []Message{{Role: "system", Content: "You are a concise coding agent. " +
 			"Read files before editing them. Use the tools to do the work."}},
 	}
 	p := tea.NewProgram(newModel(agent))
