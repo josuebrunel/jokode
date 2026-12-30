@@ -311,6 +311,8 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 		return m.searchMessages(query)
 	case "/quit":
 		return tea.Quit
+	case "/exit":
+		return tea.Quit
 	default:
 		m.add("warn", fmt.Sprintf("Unknown command: %s", parts[0]))
 		return nil
