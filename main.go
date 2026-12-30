@@ -672,7 +672,7 @@ func loadAgentsMD(root *os.Root) string {
 
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, "mini:", err)
+		fmt.Fprintln(os.Stderr, "jokod:", err)
 		os.Exit(1)
 	}
 }

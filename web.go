@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	webCacheDir     = "~/.mini/web"
+	webCacheDir     = "~/.jokod/web"
 	maxFetchSize    = 4000
 	maxSearchResults = 5
 	httpTimeout     = 15 * time.Second
@@ -61,7 +61,7 @@ func initWebCache() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cacheDir := filepath.Join(home, ".mini", "web")
+	cacheDir := filepath.Join(home, ".jokod", "web")
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return "", err
 	}
@@ -121,7 +121,7 @@ func searchWeb(ctx context.Context, query string) ([]WebSearchResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; mini/1.0)")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; jokod/1.0)")
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -330,7 +330,7 @@ func fetchURL(ctx context.Context, rawURL, query string, offset int) (*FetchResu
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; mini/1.0)")
+		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; jokod/1.0)")
 
 		resp, err := httpClient.Do(req)
 		if err != nil {

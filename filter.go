@@ -121,7 +121,7 @@ func Min(a, b int) int {
 }
 
 func saveRawOutput(cmd, output string) string {
-	dir := ".mini/out"
+	dir := ".jokod/out"
 	os.MkdirAll(dir, 0o755)
 	hash := sha256.Sum256([]byte(cmd + output))
 	name := fmt.Sprintf("%x.txt", hash[:8])
@@ -132,9 +132,9 @@ func saveRawOutput(cmd, output string) string {
 
 func ensureGitignore() {
 	gitignore := ".gitignore"
-	entry := ".mini/\n"
+	entry := ".jokod/\n"
 	content, _ := os.ReadFile(gitignore)
-	if !strings.Contains(string(content), ".mini/") {
+	if !strings.Contains(string(content), ".jokod/") {
 		f, _ := os.OpenFile(gitignore, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		defer f.Close()
 		if len(content) > 0 && !strings.HasSuffix(string(content), "\n") {

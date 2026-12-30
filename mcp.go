@@ -14,7 +14,7 @@ import (
 	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const mcpConfigPath = "~/.mini/config.json"
+const mcpConfigPath = "~/.jokod/config.json"
 
 type MCPConfig struct {
 	Servers map[string]MCPServerConfig `json:"servers"`
@@ -41,7 +41,7 @@ func LoadMCPConfig() (*MCPConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	configPath := filepath.Join(home, ".mini", "config.json")
+	configPath := filepath.Join(home, ".jokod", "config.json")
 
 	data, err := os.ReadFile(configPath)
 	if err != nil {
@@ -133,7 +133,7 @@ func (m *MCPManager) getSession(ctx context.Context, serverName string) (*mcp.Cl
 
 	// Create client
 	client := mcp.NewClient(&mcp.Implementation{
-		Name:    "mini",
+		Name:    "jokod",
 		Version: "1.0.0",
 	}, nil)
 

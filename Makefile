@@ -24,8 +24,8 @@ mod-tidy:
 # Clean
 clean:
 	rm -f $(BIN)
-	rm -rf ./.mini/.out/
-	rm -f ./.mini/
+	rm -rf ./.jokod/.out/
+	rm -f ./.jokod/
 
 # Format
 fmt:

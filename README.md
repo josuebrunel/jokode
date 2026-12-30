@@ -12,7 +12,7 @@ A slim, token-saving coding agent in Go with a Bubble Tea v2 TUI. Talks to any O
 - **Plan/Build modes**: Tab to switch, plan mode refuses write/edit, bash stays with approval
 - **Project notes**: Loads AGENTS.md at startup (4K cap)
 - **Slash commands**: `/clear`, `/compact`, `/model <name>`, `/quit`, `/sessions`, `/resume <id>`, `/search <words>`
-- **Sessions & search**: SQLite at `~/.mini/mini.db` with FTS5 full-text search
+- **Sessions & search**: SQLite at `~/.jokod/jokod.db` with FTS5 full-text search
 - **Web tools**: Search (DuckDuckGo) and fetch (HTML→Markdown, passage selection, caching, host approval)
 - **Diff rendering**: Side-by-side at ≥120 cols, unified below, syntax highlighting via chroma
 - **MCP support**: Model Context Protocol via official Go SDK (off by default)
@@ -32,7 +32,7 @@ go run github.com/josuebrunel/jokod
 
 ## Configuration
 
-Create `~/.mini/config.json` for MCP servers:
+Create `~/.jokod/config.json` for MCP servers:
 
 ```json
 {

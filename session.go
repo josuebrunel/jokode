@@ -12,7 +12,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const sessionDBPath = "~/.mini/mini.db"
+const sessionDBPath = "~/.jokod/jokod.db"
 
 type SessionStore struct {
 	db *sql.DB
@@ -23,7 +23,7 @@ func NewSessionStore() (*SessionStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	dbPath := filepath.Join(home, ".mini", "mini.db")
+	dbPath := filepath.Join(home, ".jokod", "jokod.db")
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, err
 	}
