@@ -3,14 +3,14 @@
 A slim, token-saving coding agent in Go with a Bubble Tea v2 TUI. Talks to any OpenAI-compatible `/chat/completions` endpoint.
 
 <p align="center">
-  <a href="https://github.com/josuebrunel/jokode">
+  <a href="https://github.com/josuebrunel/jokod">
     <img src="https://img.shields.io/badge/go-%2300ADD8.svg?style=for-the-badge&logo=go&logoColor=white" alt="Go">
   </a>
-  <a href="https://github.com/josuebrunel/jokode">
-    <img src="https://img.shields.io/github/actions/workflow/status/josuebrunel/jokode/ci.yml?branch=main&label=CI&logo=github-actions" alt="CI Status">
+  <a href="https://github.com/josuebrunel/jokod">
+    <img src="https://img.shields.io/github/actions/workflow/status/josuebrunel/jokod/ci.yml?branch=main&label=CI&logo=github-actions" alt="CI Status">
   </a>
-  <a href="https://github.com/josuebrunel/jokode">
-    <img src="https://img.shields.io/github/actions/workflow/status/josuebrunel/jokode/test.yml?branch=main&label=Test&logo=github-actions" alt="Test Status">
+  <a href="https://github.com/josuebrunel/jokod">
+    <img src="https://img.shields.io/github/actions/workflow/status/josuebrunel/jokod/test.yml?branch=main&label=Test&logo=github-actions" alt="Test Status">
   </a>
 </p>
 
