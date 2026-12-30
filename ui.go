@@ -234,10 +234,16 @@ func (m *model) submit() tea.Cmd {
 	if prompt == "" || m.cancel != nil {
 		return nil
 	}
+	m.input.Reset()
+
+	// Handle slash commands
+	if strings.HasPrefix(prompt, "/") {
+		return m.handleCommand(prompt)
+	}
+
 	if len(m.blocks) == 0 {
 		m.title = clean(prompt)
 	}
-	m.input.Reset()
 	m.add("user", prompt)
 	m.view.GotoBottom()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -245,6 +251,39 @@ func (m *model) submit() tea.Cmd {
 	m.run++
 	agent := func() tea.Msg { m.agent.Run(ctx, prompt); return nil }
 	return tea.Batch(agent, m.tick())
+}
+
+func (m *model) handleCommand(cmd string) tea.Cmd {
+	parts := strings.Fields(cmd)
+	if len(parts) == 0 {
+		return nil
+	}
+	switch parts[0] {
+	case "/clear":
+		m.blocks = nil
+		m.agent.history = []Message{m.agent.history[0]} // Keep system prompt
+		m.sessionUsage = usageMsg{}
+		m.title = "New session"
+		m.add("meta", "History cleared")
+		return nil
+	case "/compact":
+		m.agent.pruneHistory()
+		m.add("meta", "History compacted")
+		return nil
+	case "/model":
+		if len(parts) < 2 {
+			m.add("warn", "Usage: /model <name>")
+			return nil
+		}
+		m.agent.model = parts[1]
+		m.add("meta", fmt.Sprintf("Model changed to %s", parts[1]))
+		return nil
+	case "/quit":
+		return tea.Quit
+	default:
+		m.add("warn", fmt.Sprintf("Unknown command: %s", parts[0]))
+		return nil
+	}
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
