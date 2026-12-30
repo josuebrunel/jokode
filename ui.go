@@ -1,0 +1,414 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+)
+
+// ---------------------------------------------------------------- theme
+
+var (
+	panel  = lipgloss.Color("#161616")
+	field  = lipgloss.Color("#1f1f1f")
+	fg     = lipgloss.Color("#e6e6e6")
+	dim    = lipgloss.Color("#808080")
+	blue   = lipgloss.Color("#7aa2f7")
+	green  = lipgloss.Color("#9ece6a")
+	orange = lipgloss.Color("#ffaa44")
+
+	text   = lipgloss.NewStyle().Foreground(fg)
+	muted  = lipgloss.NewStyle().Foreground(dim)
+	strong = lipgloss.NewStyle().Foreground(fg).Bold(true)
+	warn   = lipgloss.NewStyle().Foreground(orange).Bold(true)
+)
+
+const sideWidth = 40
+
+var spinner = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+// leftBar is the opencode look: a thick coloured bar on a filled panel.
+func leftBar(bg string, width int) lipgloss.Style {
+	c := lipgloss.Color(bg)
+	return lipgloss.NewStyle().
+		Border(lipgloss.ThickBorder(), false, false, false, true).
+		BorderForeground(blue).
+		Background(c).
+		Width(width)
+}
+
+// clean strips control characters so model text cannot send escape
+// sequences to your terminal or hide part of a command you approve.
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && unicode.In(r, unicode.Cc, unicode.Cf) {
+			return -1
+		}
+		return r
+	}, strings.ReplaceAll(s, "\t", "    "))
+}
+
+func short(s string, n int) string {
+	r := []rune(strings.ReplaceAll(s, "\n", " "))
+	if len(r) <= n || n < 1 {
+		return string(r)
+	}
+	return string(r[:n-1]) + "…"
+}
+
+func kilo(n int) string {
+	if n < 1000 {
+		return strconv.Itoa(n)
+	}
+	return fmt.Sprintf("%.1fK", float64(n)/1000)
+}
+
+func pct(n, of int) int {
+	if of <= 0 {
+		return 0
+	}
+	return n * 100 / of
+}
+
+// ---------------------------------------------------------------- model
+
+type block struct {
+	kind string // user, assistant, tool, thought, meta, warn
+	text string
+}
+
+type tickMsg int // carries the run number, so old tickers die
+
+type model struct {
+	agent    *Agent
+	view     viewport.Model
+	input    textarea.Model
+	blocks   []block
+	pending  *approvalMsg
+	cancel   context.CancelFunc // non-nil while the agent is running
+	expanded bool               // show tool calls instead of a summary
+
+	width, height int
+	title, where  string
+	limit         int // context window, for the "% used" figure
+	usage         usageMsg
+	run, frame    int
+	started       time.Time
+	chars         int // streamed this run, for the live token estimate
+}
+
+func where() string {
+	dir, _ := os.Getwd()
+	if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(dir, home) {
+		dir = "~" + strings.TrimPrefix(dir, home)
+	}
+	if b, err := exec.Command("git", "branch", "--show-current").Output(); err == nil {
+		dir += ":" + strings.TrimSpace(string(b))
+	}
+	return clean(dir)
+}
+
+func newModel(a *Agent) *model {
+	ta := textarea.New()
+	ta.Prompt = ""
+	ta.Placeholder = "Ask anything..."
+	ta.ShowLineNumbers = false
+	ta.CharLimit = 0
+	ta.SetHeight(2)
+	ta.KeyMap.InsertNewline.SetKeys("ctrl+j")
+
+	bg := lipgloss.NewStyle().Background(field)
+	styles := textarea.DefaultDarkStyles()
+	for _, s := range []*textarea.StyleState{&styles.Focused, &styles.Blurred} {
+		s.Base, s.CursorLine, s.EndOfBuffer, s.Prompt = bg, bg, bg, bg
+		s.Text = bg.Foreground(fg)
+		s.Placeholder = bg.Foreground(dim)
+	}
+	ta.SetStyles(styles)
+	ta.Focus()
+
+	limit, err := strconv.Atoi(os.Getenv("CONTEXT"))
+	if err != nil || limit <= 0 {
+		limit = 128_000
+	}
+	vp := viewport.New()
+	vp.SoftWrap = true
+	return &model{agent: a, view: vp, input: ta, title: "New session", where: where(), limit: limit}
+}
+
+func (m *model) Init() tea.Cmd { return textarea.Blink }
+
+func (m *model) sideW() int {
+	if m.width < 100 {
+		return 0 // hide the sidebar on narrow terminals
+	}
+	return sideWidth
+}
+
+// mainW is the chat column, minus a two cell margin on each side.
+func (m *model) mainW() int { return max(m.width-m.sideW()-4, 20) }
+
+func (m *model) add(kind, s string) {
+	// Merge consecutive assistant deltas into one block.
+	if n := len(m.blocks); kind == "assistant" && n > 0 && m.blocks[n-1].kind == kind {
+		m.blocks[n-1].text += clean(s)
+	} else {
+		m.blocks = append(m.blocks, block{kind, clean(s)})
+	}
+	m.render()
+}
+
+// render rebuilds the transcript. Runs of tool calls and thoughts fold into
+// one "+ 16 commands, 4 thoughts" line unless expanded.
+func (m *model) render() {
+	follow := m.view.AtBottom()
+	var out []string
+	var tools, thoughts int
+	flush := func() {
+		var parts []string
+		if tools > 0 {
+			parts = append(parts, fmt.Sprintf("%d commands", tools))
+		}
+		if thoughts > 0 {
+			parts = append(parts, fmt.Sprintf("%d thoughts", thoughts))
+		}
+		if len(parts) > 0 {
+			out = append(out, muted.Render("  + "+strings.Join(parts, ", ")))
+		}
+		tools, thoughts = 0, 0
+	}
+	for _, b := range m.blocks {
+		switch {
+		case b.kind == "tool" && !m.expanded:
+			tools++
+			continue
+		case b.kind == "thought":
+			thoughts++
+			continue
+		}
+		flush()
+		switch b.kind {
+		case "user":
+			out = append(out, leftBar("#161616", m.mainW()).Padding(1, 2).Foreground(fg).Render(b.text))
+		case "tool":
+			out = append(out, muted.Render("  $ "+b.text))
+		case "meta":
+			out = append(out, muted.Render("  "+b.text))
+		case "warn":
+			out = append(out, warn.Render("  "+b.text))
+		default:
+			out = append(out, text.PaddingLeft(2).Width(m.mainW()).Render(b.text))
+		}
+	}
+	flush()
+	if m.pending != nil {
+		out = append(out, warn.Render("  Allow this? [y/n]"),
+			text.PaddingLeft(2).Width(m.mainW()).Render(clean(m.pending.prompt)))
+	}
+	m.view.SetContent(strings.Join(out, "\n\n"))
+	if follow {
+		m.view.GotoBottom()
+	}
+}
+
+// ---------------------------------------------------------------- update
+
+func (m *model) tick() tea.Cmd {
+	run := m.run
+	return tea.Tick(100*time.Millisecond, func(time.Time) tea.Msg { return tickMsg(run) })
+}
+
+func (m *model) submit() tea.Cmd {
+	prompt := strings.TrimSpace(m.input.Value())
+	if prompt == "" || m.cancel != nil {
+		return nil
+	}
+	if len(m.blocks) == 0 {
+		m.title = clean(prompt)
+	}
+	m.input.Reset()
+	m.add("user", prompt)
+	m.view.GotoBottom()
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancel, m.started, m.chars = cancel, time.Now(), 0
+	m.run++
+	agent := func() tea.Msg { m.agent.Run(ctx, prompt); return nil }
+	return tea.Batch(agent, m.tick())
+}
+
+func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		m.input.SetWidth(m.mainW() - 5) // bar plus padding
+		m.view.SetWidth(m.mainW())
+		m.view.SetHeight(max(msg.Height-9, 1))
+		m.render()
+		return m, nil
+	case tickMsg:
+		if int(msg) != m.run || m.cancel == nil {
+			return m, nil
+		}
+		m.frame++
+		return m, m.tick()
+	case deltaMsg:
+		m.chars += len(msg)
+		m.add("assistant", string(msg))
+		return m, nil
+	case toolMsg:
+		m.add("tool", string(msg))
+		return m, nil
+	case thoughtMsg:
+		m.add("thought", "")
+		return m, nil
+	case usageMsg:
+		m.usage = msg
+		return m, nil
+	case approvalMsg:
+		m.pending = &msg
+		m.render()
+		m.view.GotoBottom()
+		return m, nil
+	case doneMsg:
+		m.cancel()
+		m.cancel, m.pending = nil, nil
+		if msg.err != nil {
+			m.add("warn", "error: "+msg.err.Error())
+		}
+		m.add("meta", fmt.Sprintf("Build · %s · %s", m.agent.model, time.Since(m.started).Round(100*time.Millisecond)))
+		return m, nil
+	case tea.MouseWheelMsg:
+		m.view, cmd = m.view.Update(msg)
+		return m, cmd
+	case tea.KeyPressMsg:
+		switch key := msg.String(); {
+		case key == "ctrl+c":
+			if m.cancel != nil {
+				m.cancel()
+			}
+			return m, tea.Quit
+		case key == "pgup" || key == "pgdown":
+			m.view, cmd = m.view.Update(msg)
+			return m, cmd
+		case key == "ctrl+o":
+			m.expanded = !m.expanded
+			m.render()
+			return m, nil
+		case key == "esc":
+			if m.cancel != nil {
+				m.cancel()
+				m.pending = nil
+				m.render()
+			}
+			return m, nil
+		case m.pending != nil:
+			if key == "y" || key == "n" {
+				m.pending.reply <- key == "y"
+				m.pending = nil
+				m.render()
+			}
+			return m, nil
+		case key == "enter":
+			return m, m.submit()
+		}
+	}
+	m.input, cmd = m.input.Update(msg)
+	return m, cmd
+}
+
+// ---------------------------------------------------------------- view
+
+func (m *model) waiting() string {
+	switch {
+	case m.pending != nil:
+		return warn.Render("Waiting for your approval: y / n")
+	case m.cancel != nil:
+		return lipgloss.NewStyle().Foreground(blue).Render(spinner[m.frame%len(spinner)]) +
+			text.Render(" "+short("Waiting for "+m.agent.model+"…", m.mainW()/2)) +
+			muted.Render(fmt.Sprintf(" (%ds · ↓ ~%s tokens · esc to interrupt)",
+				int(time.Since(m.started).Seconds()), kilo(m.chars/4)))
+	}
+	return ""
+}
+
+func (m *model) prompt() string {
+	on := lipgloss.NewStyle().Background(field)
+	meta := on.Foreground(blue).Render("Build") + on.Foreground(dim).Render(" · ") +
+		on.Foreground(fg).Render(short(m.agent.model, m.mainW()-30))
+	if m.agent.effort != "" {
+		meta += on.Foreground(dim).Render(" · ") + on.Foreground(orange).Bold(true).Render(m.agent.effort)
+	}
+	return leftBar("#1f1f1f", m.mainW()).Padding(1, 2, 0, 2).Render(m.input.View() + "\n" + meta)
+}
+
+func (m *model) status() string {
+	left := muted.Render("ready")
+	if m.cancel != nil {
+		// A three cell block bouncing along a short track.
+		pos := m.frame % 10
+		if pos > 5 {
+			pos = 10 - pos
+		}
+		left = lipgloss.NewStyle().Foreground(blue).Render(
+			strings.Repeat("·", pos)+"■■■"+strings.Repeat("·", 5-pos)) +
+			text.Render("  esc") + muted.Render(" interrupt")
+	}
+	right := muted.Render(fmt.Sprintf("%s (%d%%) · %d%% cache  ",
+		kilo(m.usage.total), pct(m.usage.total, m.limit), pct(m.usage.cached, m.usage.prompt))) +
+		text.Render("ctrl+o") + muted.Render(" details")
+	gap := max(m.mainW()-lipgloss.Width(left)-lipgloss.Width(right), 1)
+	return left + strings.Repeat(" ", gap) + right
+}
+
+func (m *model) sidebar() string {
+	on := lipgloss.NewStyle().Background(panel)
+	head, body := on.Foreground(fg).Bold(true), on.Foreground(dim)
+	w := sideWidth - 4
+	lines := []string{
+		head.Render(short(m.title, w)), "",
+		head.Render("Context"),
+		body.Render(fmt.Sprintf("%d tokens", m.usage.total)),
+		body.Render(fmt.Sprintf("%d%% used", pct(m.usage.total, m.limit))),
+		body.Render(fmt.Sprintf("%d%% cached", pct(m.usage.cached, m.usage.prompt))), "",
+		head.Render("Tools"),
+	}
+	for _, t := range []struct{ name, note string }{
+		{"read", "auto"}, {"write", "asks"}, {"edit", "asks"}, {"bash", "asks"},
+	} {
+		lines = append(lines, on.Foreground(green).Render("• ")+head.Render(t.name)+body.Render(" "+t.note))
+	}
+	// Pin the directory and branch to the bottom.
+	for len(lines) < m.height-4 {
+		lines = append(lines, "")
+	}
+	lines = append(lines, body.Render(short(m.where, w)))
+	return on.Width(sideWidth).Height(m.height-1).MaxHeight(m.height-1).Padding(1, 2).
+		Render(strings.Join(lines, "\n"))
+}
+
+func (m *model) View() tea.View {
+	var screen string
+	if m.width > 0 {
+		screen = lipgloss.NewStyle().Width(m.width - m.sideW()).PaddingLeft(2).Render(strings.Join([]string{
+			m.view.View(), "", m.waiting(), "", m.prompt(), m.status(),
+		}, "\n"))
+		if m.sideW() > 0 {
+			screen = lipgloss.JoinHorizontal(lipgloss.Top, screen, m.sidebar())
+		}
+	}
+	v := tea.NewView(screen)
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	return v
+}

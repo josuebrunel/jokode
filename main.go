@@ -1,0 +1,355 @@
+// mini: a tiny coding agent TUI. One file, stdlib plus Charm v2.
+// Talks to any OpenAI-compatible /chat/completions endpoint. Linux and macOS.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+)
+
+// ---------------------------------------------------------------- LLM types
+
+type Message struct {
+	Role       string     `json:"role"`
+	Content    string     `json:"content"`
+	Reasoning  string     `json:"reasoning_content,omitempty"` // DeepSeek and others
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
+}
+
+type ToolCall struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
+// ---------------------------------------------------------------- tools
+
+type toolArgs struct {
+	Command string `json:"command"`
+	Path    string `json:"path"`
+	Content string `json:"content"`
+	Old     string `json:"old"`
+	New     string `json:"new"`
+}
+
+func tool(name, desc string, params ...string) map[string]any {
+	props := map[string]any{}
+	for _, p := range params {
+		props[p] = map[string]string{"type": "string"}
+	}
+	return map[string]any{"type": "function", "function": map[string]any{
+		"name": name, "description": desc,
+		"parameters": map[string]any{"type": "object", "properties": props, "required": params},
+	}}
+}
+
+var tools = []any{
+	tool("read", "Read a file (path relative to the project root).", "path"),
+	tool("write", "Create or overwrite a file.", "path", "content"),
+	tool("edit", "Replace one exact, unique occurrence of old with new.", "path", "old", "new"),
+	tool("bash", "Run a shell command in the project root.", "command"),
+}
+
+const maxOutput = 30_000
+
+func truncate(s string) string {
+	if len(s) <= maxOutput {
+		return s
+	}
+	return strings.ToValidUTF8(s[:maxOutput], "") + "\n[truncated]"
+}
+
+// runTool executes one call. File tools are confined to root by os.Root.
+// bash is NOT sandboxed, which is why it always asks first.
+func runTool(ctx context.Context, root *os.Root, name string, a toolArgs) (string, error) {
+	switch name {
+	case "read":
+		b, err := root.ReadFile(a.Path)
+		return string(b), err
+	case "write":
+		return "written", root.WriteFile(a.Path, []byte(a.Content), 0o644)
+	case "edit":
+		b, err := root.ReadFile(a.Path)
+		if err != nil {
+			return "", err
+		}
+		if n := strings.Count(string(b), a.Old); a.Old == "" || n != 1 {
+			return "", fmt.Errorf("old must match exactly once, matched %d times", n)
+		}
+		out := strings.Replace(string(b), a.Old, a.New, 1)
+		return "edited", root.WriteFile(a.Path, []byte(out), 0o644)
+	case "bash":
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "bash", "-c", a.Command)
+		cmd.Dir = root.Name()
+		// Kill the whole process group on cancel, not just bash.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+		cmd.WaitDelay = 2 * time.Second
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	return "", fmt.Errorf("unknown tool %q", name)
+}
+
+// ---------------------------------------------------------------- agent loop
+
+// Events the agent goroutine sends to the UI.
+type (
+	deltaMsg    string
+	toolMsg     string
+	approvalMsg struct {
+		prompt string
+		reply  chan bool
+	}
+	doneMsg    struct{ err error }
+	thoughtMsg struct{}
+	usageMsg   struct{ total, prompt, cached int }
+)
+
+type Agent struct {
+	baseURL, key, model string
+	effort              string // optional reasoning_effort
+	root                *os.Root
+	history             []Message
+	send                func(tea.Msg)
+}
+
+// stream does one model turn, forwarding text deltas as they arrive.
+func (a *Agent) stream(ctx context.Context) (Message, error) {
+	msg := Message{Role: "assistant"}
+	payload := map[string]any{
+		"model": a.model, "messages": a.history, "tools": tools, "stream": true,
+		"stream_options": map[string]bool{"include_usage": true},
+	}
+	if a.effort != "" {
+		payload["reasoning_effort"] = a.effort
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return msg, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.baseURL+"/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return msg, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if a.key != "" {
+		req.Header.Set("Authorization", "Bearer "+a.key)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return msg, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(res.Body, 2000))
+		return msg, fmt.Errorf("%s: %s", res.Status, b)
+	}
+
+	finished := false
+	sc := bufio.NewScanner(res.Body)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		data, ok := strings.CutPrefix(sc.Text(), "data:")
+		if !ok {
+			continue
+		}
+		data = strings.TrimSpace(data)
+		if data == "[DONE]" {
+			finished = true
+			break
+		}
+		var chunk struct {
+			Error *struct{ Message string } `json:"error"`
+			Usage *struct {
+				Total   int `json:"total_tokens"`
+				Prompt  int `json:"prompt_tokens"`
+				Details struct {
+					Cached int `json:"cached_tokens"`
+				} `json:"prompt_tokens_details"`
+			} `json:"usage"`
+			Choices []struct {
+				FinishReason string `json:"finish_reason"`
+				Delta        struct {
+					Content   string `json:"content"`
+					Reasoning string `json:"reasoning_content"`
+					ToolCalls []struct {
+						Index int `json:"index"`
+						ToolCall
+					} `json:"tool_calls"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			return msg, fmt.Errorf("bad chunk: %w", err)
+		}
+		if chunk.Error != nil {
+			return msg, errors.New(chunk.Error.Message)
+		}
+		if u := chunk.Usage; u != nil {
+			a.send(usageMsg{u.Total, u.Prompt, u.Details.Cached})
+		}
+		if len(chunk.Choices) == 0 {
+			continue
+		}
+		c := chunk.Choices[0]
+		if c.FinishReason != "" {
+			finished = true
+		}
+		if c.Delta.Reasoning != "" {
+			if msg.Reasoning == "" {
+				a.send(thoughtMsg{})
+			}
+			msg.Reasoning += c.Delta.Reasoning
+		}
+		if c.Delta.Content != "" {
+			msg.Content += c.Delta.Content
+			a.send(deltaMsg(c.Delta.Content))
+		}
+		// Tool calls arrive in fragments, keyed by index.
+		for _, t := range c.Delta.ToolCalls {
+			if t.Index < 0 || t.Index > 63 {
+				return msg, fmt.Errorf("bad tool call index %d", t.Index)
+			}
+			for len(msg.ToolCalls) <= t.Index {
+				msg.ToolCalls = append(msg.ToolCalls, ToolCall{Type: "function"})
+			}
+			dst := &msg.ToolCalls[t.Index]
+			if t.ID != "" {
+				dst.ID = t.ID
+			}
+			dst.Function.Name += t.Function.Name
+			dst.Function.Arguments += t.Function.Arguments
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return msg, err
+	}
+	if !finished {
+		return msg, errors.New("stream ended early")
+	}
+	return msg, nil
+}
+
+// call runs one tool call, asking the user first if it can change things.
+// It always returns a result: the API rejects a tool call with no reply.
+func (a *Agent) call(ctx context.Context, tc ToolCall) string {
+	if ctx.Err() != nil {
+		return "cancelled by user"
+	}
+	name := tc.Function.Name
+	var args toolArgs
+	if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
+		return "invalid arguments: " + err.Error()
+	}
+	summary := name + " " + args.Path + args.Command
+	a.send(toolMsg(summary))
+
+	if name != "read" {
+		detail := summary
+		switch name {
+		case "write":
+			detail += "\n" + args.Content
+		case "edit":
+			detail += "\n--- old\n" + args.Old + "\n+++ new\n" + args.New
+		}
+		reply := make(chan bool, 1)
+		a.send(approvalMsg{prompt: detail, reply: reply})
+		select {
+		case ok := <-reply:
+			if !ok {
+				return "the user denied this call"
+			}
+		case <-ctx.Done():
+			return "cancelled by user"
+		}
+	}
+
+	out, err := runTool(ctx, a.root, name, args)
+	if err != nil {
+		out += "\nerror: " + err.Error()
+	}
+	return truncate(out)
+}
+
+// Run loops model -> tools -> model until the model stops asking for tools.
+func (a *Agent) Run(ctx context.Context, prompt string) {
+	a.history = append(a.history, Message{Role: "user", Content: prompt})
+	for range 25 { // hard cap on turns
+		msg, err := a.stream(ctx)
+		if err != nil {
+			a.send(doneMsg{err})
+			return
+		}
+		a.history = append(a.history, msg)
+		if len(msg.ToolCalls) == 0 {
+			a.send(doneMsg{})
+			return
+		}
+		for _, tc := range msg.ToolCalls {
+			a.history = append(a.history, Message{Role: "tool", ToolCallID: tc.ID, Content: a.call(ctx, tc)})
+		}
+	}
+	a.send(doneMsg{errors.New("stopped after 25 turns")})
+}
+
+// ---------------------------------------------------------------- main
+
+func env(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func run() error {
+	name := os.Getenv("MODEL")
+	if name == "" {
+		return errors.New("set MODEL (and OPENAI_API_KEY, plus OPENAI_BASE_URL if not using OpenAI)")
+	}
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	agent := &Agent{
+		baseURL: strings.TrimRight(env("OPENAI_BASE_URL", "https://api.openai.com/v1"), "/"),
+		key:     os.Getenv("OPENAI_API_KEY"),
+		model:   name,
+		effort:  os.Getenv("EFFORT"),
+		root:    root,
+		history: []Message{{Role: "system", Content: "You are a concise coding agent. " +
+			"Read files before editing them. Use the tools to do the work."}},
+	}
+	p := tea.NewProgram(newModel(agent))
+	agent.send = p.Send
+	_, err = p.Run()
+	return err
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "mini:", err)
+		os.Exit(1)
+	}
+}

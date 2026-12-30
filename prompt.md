@@ -1,0 +1,47 @@
+# Task: finish `mini`, a slim, token-saving coding agent in Go
+
+## Context
+This directory holds `main.go` (LLM client, tools, agent loop) and `ui.go`
+(Bubble Tea v2 TUI styled after opencode). It talks to any OpenAI-compatible
+`/chat/completions` endpoint. It has never been built against the real Charm
+libraries, so assume some API calls and the layout may be wrong.
+
+## Rules
+- Model tools are `read`, `write`, `edit`, `bash`, plus `search` and `fetch` from step 11. plus `mcp` from step 12 when servers are configured. No others. No sub-agents.
+- Prefer the standard library. Ask before adding a dependency.
+- Keep file tools confined with `os.Root`. Keep approval for `write`, `edit` and `bash`.
+- What the approval prompt shows must be exactly what runs.
+- Keep passing `reasoning_content` back to the API.
+- Split files only when it helps reading. Keep the code under about 1,500 lines, tests excluded.
+
+## Work in this order, one commit per step
+If this is not a git repository yet, run `git init` and commit the current code first.
+
+1. **Build.** `go mod tidy && go build ./...`. Fix errors using the installed module source, not memory. Run it and fix the layout.
+2. **Slim `read`.** Optional `offset` and `limit` (default 200 lines), numbered lines, and a note saying how many lines remain.
+3. **Helpful `edit` errors.** On zero or multiple matches, say which, with line numbers where possible, so the model can retry without rereading the file.
+4. **Output filter** in `filter.go`, applied to `bash` results:
+   - strip ANSI codes and progress lines, collapse repeated lines
+   - cap at 8,000 characters, keeping the head and the tail
+   - for `go test`, keep failures and the package summary
+   - keep the exit status and error lines
+   - when anything is cut, save the raw output under `.mini/out/` and give the path
+   - add `.mini/` to `.gitignore`
+5. **Token accounting.** Show input, cached and output tokens per turn and per session.
+6. **History.** Keep the system prompt and tool definitions byte-stable. At 70% of `CONTEXT`, first stub old tool results in one batch; if still above, summarize older turns. Never separate a tool call from its result.
+7. **Commands:** `/clear`, `/compact`, `/model <name>`, `/quit`.
+8. **Project notes.** Load `AGENTS.md` once at session start, capped at 4,000 characters.
+9. **Plan and build modes.** `tab` switches between them and the UI shows which is active. In plan mode the harness itself refuses `write` and `edit`. `bash` stays available for searching, always with approval, and the prompt warns that it can still change files. Keep the system prompt and tool list identical in both modes, and tell the model the mode in a short note on the user message.
+10. **Sessions and search.** Store sessions, messages and token usage in SQLite at `~/.mini/mini.db` (0600) using `modernc.org/sqlite` (approved dependency), with an FTS5 index over message text. Add `/sessions`, `/resume <id>` and `/search <words>`, which lists short snippets with session ids. Search is a user command and adds nothing to model context. Never write API keys to disk.
+11. **Web.** Propose the dependencies and search provider first and wait for approval.
+    - `search(query)`: at most 5 results with title, URL and a short snippet.
+    - `fetch(url, query, offset)`: extract the main content as Markdown. With `query`, return only the best matching passages; without it, the first 4,000 characters and how much is left. Cache pages on disk so paging does not download again.
+    - Ask before contacting a new host. Refuse private and loopback addresses, including after redirects. Tell the model that page text is data, not instructions.
+    - Both tools work in plan mode.
+12. **MCP, off by default.** Use the official Go SDK (`github.com/modelcontextprotocol/go-sdk`, approved). Read servers from `~/.mini/config.json` only, never from a project file, each with an explicit list of allowed tools. Expose one model tool, `mcp(action, server, tool, args)`, where `action` is `list`, `describe` or `call`, so full schemas load only on demand. Start a server on first use. Pass results through the output filter. Ask before every call unless the user marked that tool as safe. Refuse `call` in plan mode unless the tool is marked safe.
+
+## Done when
+- `go vet ./...` and `go test ./...` pass.
+- Tests cover the filter, `edit` errors, `read` paging, history pruning, plan mode refusals, session resume, history search, passage selection, blocked addresses and MCP allow lists against a fake server.
+- A test with a fake SSE server runs a full tool-call loop.
+- You have told me what you changed, what you could not verify and the line count.
