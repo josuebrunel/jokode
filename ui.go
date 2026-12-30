@@ -91,6 +91,7 @@ type tickMsg int // carries the run number, so old tickers die
 
 type model struct {
 	agent     *Agent
+	store     *SessionStore
 	view      viewport.Model
 	input     textarea.Model
 	blocks    []block
@@ -98,6 +99,8 @@ type model struct {
 	cancel    context.CancelFunc // non-nil while the agent is running
 	expanded  bool               // show tool calls instead of a summary
 	planMode  bool               // plan mode: read-only, no write/edit
+	showSessions bool            // showing session list
+	showSearch   bool            // showing search results
 
 	width, height int
 	title, where  string
@@ -145,7 +148,7 @@ func newModel(a *Agent) *model {
 	}
 	vp := viewport.New()
 	vp.SoftWrap = true
-	return &model{agent: a, view: vp, input: ta, title: "New session", where: where(), limit: limit}
+	return &model{agent: a, store: a.store, view: vp, input: ta, title: "New session", where: where(), limit: limit}
 }
 
 func (m *model) Init() tea.Cmd { return textarea.Blink }
@@ -286,12 +289,113 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 		m.agent.model = parts[1]
 		m.add("meta", fmt.Sprintf("Model changed to %s", parts[1]))
 		return nil
+	case "/sessions":
+		return m.showSessionList()
+	case "/resume":
+		if len(parts) < 2 {
+			m.add("warn", "Usage: /resume <session-id>")
+			return nil
+		}
+		return m.resumeSession(parts[1])
+	case "/search":
+		if len(parts) < 2 {
+			m.add("warn", "Usage: /search <words>")
+			return nil
+		}
+		query := strings.Join(parts[1:], " ")
+		return m.searchMessages(query)
 	case "/quit":
 		return tea.Quit
 	default:
 		m.add("warn", fmt.Sprintf("Unknown command: %s", parts[0]))
 		return nil
 	}
+}
+
+func (m *model) showSessionList() tea.Cmd {
+	if m.store == nil {
+		m.add("warn", "Session store not available")
+		return nil
+	}
+	sessions, err := m.store.ListSessions(20)
+	if err != nil {
+		m.add("warn", fmt.Sprintf("Failed to list sessions: %v", err))
+		return nil
+	}
+	if len(sessions) == 0 {
+		m.add("meta", "No sessions found")
+		return nil
+	}
+	m.showSessions = true
+	var lines []string
+	lines = append(lines, "Sessions (most recent first):")
+	for _, s := range sessions {
+		lines = append(lines, fmt.Sprintf("  %s  %s  %s  %s  (%s in / %s out)",
+			s.ID, s.FormatTime(s.UpdatedAt), s.Model, s.Title,
+			kilo(s.PromptTokens), kilo(s.OutputTokens)))
+	}
+	lines = append(lines, "\nUse /resume <id> to resume a session")
+	m.blocks = []block{{kind: "meta", text: strings.Join(lines, "\n")}}
+	m.render()
+	return nil
+}
+
+func (m *model) resumeSession(id string) tea.Cmd {
+	if m.store == nil {
+		m.add("warn", "Session store not available")
+		return nil
+	}
+	session, err := m.store.LoadSession(id)
+	if err != nil {
+		m.add("warn", fmt.Sprintf("Failed to load session: %v", err))
+		return nil
+	}
+	// Restore agent state
+	m.agent.history = session.Messages
+	m.agent.sessionID = session.ID
+	m.agent.title = session.Title
+	m.sessionUsage.prompt = session.PromptTokens
+	m.sessionUsage.cached = session.CachedTokens
+	m.sessionUsage.output = session.OutputTokens
+	m.sessionUsage.total = session.PromptTokens + session.OutputTokens
+	m.title = session.Title
+	m.showSessions = false
+	m.blocks = []block{}
+	m.add("meta", fmt.Sprintf("Resumed session %s (%s)", id, session.Title))
+	m.render()
+	return nil
+}
+
+func (m *model) searchMessages(query string) tea.Cmd {
+	if m.store == nil {
+		m.add("warn", "Session store not available")
+		return nil
+	}
+	results, err := m.store.SearchMessages(query, 10)
+	if err != nil {
+		m.add("warn", fmt.Sprintf("Search failed: %v", err))
+		return nil
+	}
+	if len(results) == 0 {
+		m.add("meta", fmt.Sprintf("No results for: %s", query))
+		return nil
+	}
+	m.showSearch = true
+	var lines []string
+	lines = append(lines, fmt.Sprintf("Search results for: %s", query))
+	for _, r := range results {
+		snippet := r.Snippet
+		if snippet == "" {
+			snippet = r.Content
+			if len(snippet) > 100 {
+				snippet = snippet[:100] + "..."
+			}
+		}
+		lines = append(lines, fmt.Sprintf("  [%s] %s: %s", r.SessionID[:8], r.SessionTitle, snippet))
+	}
+	m.blocks = []block{{kind: "meta", text: strings.Join(lines, "\n")}}
+	m.render()
+	return nil
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {

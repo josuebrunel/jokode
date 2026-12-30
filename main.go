@@ -24,11 +24,14 @@ import (
 // ---------------------------------------------------------------- LLM types
 
 type Message struct {
-	Role       string     `json:"role"`
-	Content    string     `json:"content"`
-	Reasoning  string     `json:"reasoning_content,omitempty"` // DeepSeek and others
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
+	Role          string     `json:"role"`
+	Content       string     `json:"content"`
+	Reasoning     string     `json:"reasoning_content,omitempty"` // DeepSeek and others
+	ToolCalls     []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID    string     `json:"tool_call_id,omitempty"`
+	PromptTokens  int        `json:"-"`
+	CachedTokens  int        `json:"-"`
+	OutputTokens  int        `json:"-"`
 }
 
 type ToolCall struct {
@@ -215,6 +218,9 @@ type Agent struct {
 	send                func(tea.Msg)
 	contextLimit        int // max tokens for context window
 	planMode            bool
+	store               *SessionStore
+	sessionID           string
+	title               string
 
 	// Token accounting
 	sessionPromptTokens int
@@ -569,6 +575,16 @@ func run() error {
 		systemPrompt += "\n\nProject notes (AGENTS.md):\n" + agentsMD
 	}
 
+	// Create session store
+	store, err := NewSessionStore()
+	if err != nil {
+		return fmt.Errorf("session store: %w", err)
+	}
+	defer store.Close()
+
+	// Generate session ID
+	sessionID := fmt.Sprintf("%d", time.Now().UnixNano())
+
 	agent := &Agent{
 		baseURL:      strings.TrimRight(env("OPENAI_BASE_URL", "https://api.openai.com/v1"), "/"),
 		key:          os.Getenv("OPENAI_API_KEY"),
@@ -577,10 +593,28 @@ func run() error {
 		root:         root,
 		contextLimit: limit,
 		history:      []Message{{Role: "system", Content: systemPrompt}},
+		store:        store,
+		sessionID:    sessionID,
 	}
 	p := tea.NewProgram(newModel(agent))
 	agent.send = p.Send
 	_, err = p.Run()
+
+	// Save session on exit
+	if len(agent.history) > 1 { // More than just system prompt
+		session := &Session{
+			ID:           sessionID,
+			Title:        agent.title,
+			Model:        name,
+			CreatedAt:    time.Now().Unix(),
+			Messages:     agent.history,
+			PromptTokens: agent.sessionPromptTokens,
+			CachedTokens: agent.sessionCachedTokens,
+			OutputTokens: agent.sessionOutputTokens,
+		}
+		store.SaveSession(session)
+	}
+
 	return err
 }
 
