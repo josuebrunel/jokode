@@ -47,7 +47,7 @@ go run github.com/josuebrunel/jokod
 - **History pruning**: At 70% context, stubs old tool results then summarizes older turns
 - **Plan/Build modes**: Tab to switch, plan mode refuses write/edit, bash stays with approval
 - **Project notes**: Loads AGENTS.md at startup (4K cap)
-- **Slash commands**: `/clear`, `/compact`, `/model <name>`, `/quit`, `/sessions`, `/resume <id>`, `/search <words>`
+- **Slash commands**: `/clear`, `/compact`, `/init`, `/model <name>`, `/exit`, `/quit`, `/sessions`, `/resume <id>`, `/search <words>`
 - **Sessions & search**: SQLite at `~/.jokod/jokod.db` with FTS5 full-text search
 - **Web tools**: Search (DuckDuckGo) and fetch (HTML→Markdown, passage selection, caching, host approval)
 - **Diff rendering**: Side-by-side at ≥120 cols, unified below, syntax highlighting via chroma
@@ -63,7 +63,10 @@ go run github.com/josuebrunel/jokod
 | `PgUp/PgDn` | Scroll transcript |
 | `/clear` | Clear history |
 | `/compact` | Prune history now |
+| `/init` | Initialize a new session |
 | `/model <name>` | Switch model |
+| `/exit` | Exit the application |
+| `/quit` | Exit the application |
 | `/sessions` | List saved sessions |
 | `/resume <id>` | Resume a session |
 | `/search <words>` | Search message history |
