@@ -90,13 +90,14 @@ type block struct {
 type tickMsg int // carries the run number, so old tickers die
 
 type model struct {
-	agent    *Agent
-	view     viewport.Model
-	input    textarea.Model
-	blocks   []block
-	pending  *approvalMsg
-	cancel   context.CancelFunc // non-nil while the agent is running
-	expanded bool               // show tool calls instead of a summary
+	agent     *Agent
+	view      viewport.Model
+	input     textarea.Model
+	blocks    []block
+	pending   *approvalMsg
+	cancel    context.CancelFunc // non-nil while the agent is running
+	expanded  bool               // show tool calls instead of a summary
+	planMode  bool               // plan mode: read-only, no write/edit
 
 	width, height int
 	title, where  string
@@ -244,12 +245,19 @@ func (m *model) submit() tea.Cmd {
 	if len(m.blocks) == 0 {
 		m.title = clean(prompt)
 	}
-	m.add("user", prompt)
+
+	// Add mode note to user message
+	modeNote := "Build mode"
+	if m.planMode {
+		modeNote = "Plan mode (read-only)"
+	}
+	fullPrompt := fmt.Sprintf("[%s]\n%s", modeNote, prompt)
+	m.add("user", fullPrompt)
 	m.view.GotoBottom()
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel, m.started, m.chars = cancel, time.Now(), 0
 	m.run++
-	agent := func() tea.Msg { m.agent.Run(ctx, prompt); return nil }
+	agent := func() tea.Msg { m.agent.Run(ctx, fullPrompt, m.planMode); return nil }
 	return tea.Batch(agent, m.tick())
 }
 
@@ -359,6 +367,15 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.render()
 			}
 			return m, nil
+		case key == "tab":
+			m.planMode = !m.planMode
+			mode := "Build"
+			if m.planMode {
+				mode = "Plan"
+			}
+			m.add("meta", fmt.Sprintf("Switched to %s mode", mode))
+			m.render()
+			return m, nil
 		case m.pending != nil:
 			if key == "y" || key == "n" {
 				m.pending.reply <- key == "y"
@@ -391,7 +408,13 @@ func (m *model) waiting() string {
 
 func (m *model) prompt() string {
 	on := lipgloss.NewStyle().Background(field)
-	meta := on.Foreground(blue).Render("Build") + on.Foreground(dim).Render(" · ") +
+	modeLabel := "Build"
+	modeColor := blue
+	if m.planMode {
+		modeLabel = "Plan"
+		modeColor = orange
+	}
+	meta := on.Foreground(modeColor).Render(modeLabel) + on.Foreground(dim).Render(" · ") +
 		on.Foreground(fg).Render(short(m.agent.model, m.mainW()-30))
 	if m.agent.effort != "" {
 		meta += on.Foreground(dim).Render(" · ") + on.Foreground(orange).Bold(true).Render(m.agent.effort)

@@ -81,7 +81,7 @@ func truncate(s string) string {
 
 // runTool executes one call. File tools are confined to root by os.Root.
 // bash is NOT sandboxed, which is why it always asks first.
-func runTool(ctx context.Context, root *os.Root, name string, a toolArgs) (string, error) {
+func runTool(ctx context.Context, root *os.Root, name string, a toolArgs, planMode bool) (string, error) {
 	switch name {
 	case "read":
 		b, err := root.ReadFile(a.Path)
@@ -90,8 +90,14 @@ func runTool(ctx context.Context, root *os.Root, name string, a toolArgs) (strin
 		}
 		return formatRead(string(b), a.Offset, a.Limit), nil
 	case "write":
+		if planMode {
+			return "", fmt.Errorf("write not allowed in plan mode")
+		}
 		return "written", root.WriteFile(a.Path, []byte(a.Content), 0o644)
 	case "edit":
+		if planMode {
+			return "", fmt.Errorf("edit not allowed in plan mode")
+		}
 		b, err := root.ReadFile(a.Path)
 		if err != nil {
 			return "", err
@@ -208,6 +214,7 @@ type Agent struct {
 	history             []Message
 	send                func(tea.Msg)
 	contextLimit        int // max tokens for context window
+	planMode            bool
 
 	// Token accounting
 	sessionPromptTokens int
@@ -376,7 +383,7 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 		}
 	}
 
-	out, err := runTool(ctx, a.root, name, args)
+	out, err := runTool(ctx, a.root, name, args, a.planMode)
 	if err != nil {
 		out += "\nerror: " + err.Error()
 	}
@@ -384,7 +391,8 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 }
 
 // Run loops model -> tools -> model until the model stops asking for tools.
-func (a *Agent) Run(ctx context.Context, prompt string) {
+func (a *Agent) Run(ctx context.Context, prompt string, planMode bool) {
+	a.planMode = planMode
 	a.history = append(a.history, Message{Role: "user", Content: prompt})
 	for range 25 { // hard cap on turns
 		a.turnPromptTokens = 0
