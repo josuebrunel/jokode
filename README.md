@@ -1,4 +1,4 @@
-# Jokode
+# Jokod
 
 A slim, token-saving coding agent in Go with a Bubble Tea v2 TUI. Talks to any OpenAI-compatible `/chat/completions` endpoint.
 
@@ -19,23 +19,26 @@ A slim, token-saving coding agent in Go with a Bubble Tea v2 TUI. Talks to any O
 | Section | Description |
 |---------|-------------|
 | [Quick Start](#quick-start) | Get running in minutes |
-| [Features](#features) | What Jokode can do |
+| [Features](#features) | What Jokod can do |
 | [Commands](#commands) | Keyboard shortcuts and slash commands |
 | [Architecture](#architecture) | Project structure overview |
-| [Configuration](#configuration) | MCP server setup |
+| [Configuration](#configuration) | Providers, API keys and MCP setup |
 | [License](#license) | Software license |
 
 ## Quick Start
 
 ```bash
-# Set your model and API key
-export MODEL=gpt-4o
-export OPENAI_API_KEY=your-key
-# Optional: custom base URL
-export OPENAI_BASE_URL=https://api.openai.com/v1
+# 1. Initialize config (~/.jokod/jokod.db and ~/.jokod/.env)
+go run github.com/josuebrunel/jokod --init
 
-# Run
+# 2. Add an API key to ~/.jokod/.env (chmod 600), e.g.
+#    OPENAI_API_KEY=sk-...
+
+# 3. Run (defaults to provider openai, model gpt-4o)
 go run github.com/josuebrunel/jokod
+
+# Optional: pick another provider/model
+PROVIDER=deepseek MODEL=deepseek-chat go run github.com/josuebrunel/jokod
 ```
 
 ## Features
@@ -47,7 +50,8 @@ go run github.com/josuebrunel/jokod
 - **History pruning**: At 70% context, stubs old tool results then summarizes older turns
 - **Plan/Build modes**: Tab to switch, plan mode refuses write/edit, bash stays with approval
 - **Project notes**: Loads AGENTS.md at startup (4K cap)
-- **Slash commands**: `/clear`, `/compact`, `/init`, `/model <name>`, `/exit`, `/quit`, `/sessions`, `/resume <id>`, `/search <words>`
+- **Multi-provider**: OpenAI, Claude, Google, Deepseek, OpenCode, Nvidia (all OpenAI-compatible)
+- **Slash commands**: `/clear`, `/compact`, `/init`, `/provider <name>`, `/models`, `/model <name>`, `/exit`, `/quit`, `/sessions`, `/resume <id>`, `/search <words>`
 - **Sessions & search**: SQLite at `~/.jokod/jokod.db` with FTS5 full-text search
 - **Web tools**: Search (DuckDuckGo) and fetch (HTML→Markdown, passage selection, caching, host approval)
 - **Diff rendering**: Side-by-side at ≥120 cols, unified below, syntax highlighting via chroma
@@ -64,6 +68,8 @@ go run github.com/josuebrunel/jokod
 | `/clear` | Clear history |
 | `/compact` | Prune history now |
 | `/init` | Initialize a new session |
+| `/provider [name]` | List or switch providers |
+| `/models [provider]` | List models for a provider |
 | `/model <name>` | Switch model |
 | `/exit` | Exit the application |
 | `/quit` | Exit the application |
@@ -75,31 +81,38 @@ go run github.com/josuebrunel/jokod
 
 ```
 jokod/
-├── agent/          # Agent loop, LLM client, tools
-├── ui/             # Bubble Tea TUI
-├── session/        # SQLite session storage + FTS5
-├── web/            # Web search & fetch
-├── mcp/            # Model Context Protocol
-├── diff/           # Diff rendering (go-udiff + chroma)
-└── filter/         # Output filtering
+├── main.go         # Agent loop, LLM client, tools, entry point
+├── ui.go           # Bubble Tea TUI
+├── session.go      # SQLite sessions/messages + FTS5
+├── config.go       # SQLite providers/models/prefs, .env loader
+├── web.go          # Web search & fetch
+├── mcp.go          # Model Context Protocol
+├── diff.go         # Diff rendering (go-udiff + chroma)
+└── filter.go       # Output filtering
 ```
 
 ## Configuration
 
-Create `~/.jokod/config.json` for MCP servers:
+Everything except API keys lives in SQLite at `~/.jokod/jokod.db` (sessions, providers, models, MCP servers, preferences). API keys live in `~/.jokod/.env` with `0600` permissions. Run `jokod --init` to create the database and the `.env` template.
 
-```json
-{
-  "servers": {
-    "my-server": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/allowed"],
-      "allowed_tools": ["read_file", "write_file"],
-      "safe_tools": ["read_file"]
-    }
-  }
-}
-```
+### Built-in providers
+
+| Provider | Env var | Base URL | Default model |
+|----------|---------|----------|---------------|
+| `openai` | `OPENAI_API_KEY` | `https://api.openai.com/v1` | `gpt-4o` |
+| `claude` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com/v1` | `claude-sonnet-4-5` |
+| `google` | `GEMINI_API_KEY` | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-2.5-pro` |
+| `deepseek` | `DEEPSEEK_API_KEY` | `https://api.deepseek.com/v1` | `deepseek-chat` |
+| `opencode` | `OPENCODE_API_KEY` | `https://opencode.ai/zen/v1` | `qwen3-coder` |
+| `nvidia` | `NVIDIA_API_KEY` | `https://integrate.api.nvidia.com/v1` | `meta/llama-3.3-70b-instruct` |
+
+- `PROVIDER` and `MODEL` env vars override the stored provider preference and model.
+- `JOKOD_BASE_URL` (or `OPENAI_BASE_URL` for the openai provider) overrides the base URL.
+- Switch providers at runtime with `/provider <name>`; the choice is saved to SQLite.
+
+### MCP servers
+
+MCP servers are stored in the `mcp_servers` table in SQLite. Legacy `~/.jokod/config.json` files are imported automatically on first run and renamed to `config.json.migrated`.
 
 ## License
 

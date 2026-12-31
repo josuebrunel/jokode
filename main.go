@@ -24,14 +24,14 @@ import (
 // ---------------------------------------------------------------- LLM types
 
 type Message struct {
-	Role          string     `json:"role"`
-	Content       string     `json:"content"`
-	Reasoning     string     `json:"reasoning_content,omitempty"` // DeepSeek and others
-	ToolCalls     []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID    string     `json:"tool_call_id,omitempty"`
-	PromptTokens  int        `json:"-"`
-	CachedTokens  int        `json:"-"`
-	OutputTokens  int        `json:"-"`
+	Role         string     `json:"role"`
+	Content      string     `json:"content"`
+	Reasoning    string     `json:"reasoning_content,omitempty"` // DeepSeek and others
+	ToolCalls    []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID   string     `json:"tool_call_id,omitempty"`
+	PromptTokens int        `json:"-"`
+	CachedTokens int        `json:"-"`
+	OutputTokens int        `json:"-"`
 }
 
 type ToolCall struct {
@@ -210,9 +210,9 @@ type (
 	deltaMsg    string
 	toolMsg     string
 	approvalMsg struct {
-		prompt     string
-		reply      chan bool
-		diffInfo   *DiffInfo // Diff information for display
+		prompt   string
+		reply    chan bool
+		diffInfo *DiffInfo // Diff information for display
 	}
 	doneMsg    struct{ err error }
 	thoughtMsg struct{}
@@ -220,6 +220,7 @@ type (
 )
 
 type Agent struct {
+	provider            string
 	baseURL, key, model string
 	effort              string // optional reasoning_effort
 	root                *os.Root
@@ -451,10 +452,10 @@ func (a *Agent) Run(ctx context.Context, prompt string, planMode bool) {
 		// Send turn-level token summary
 		if a.turnPromptTokens > 0 || a.turnOutputTokens > 0 {
 			a.send(usageMsg{
-				total:   a.turnPromptTokens + a.turnOutputTokens,
-				prompt:  a.turnPromptTokens,
-				cached:  a.turnCachedTokens,
-				output:  a.turnOutputTokens,
+				total:  a.turnPromptTokens + a.turnOutputTokens,
+				prompt: a.turnPromptTokens,
+				cached: a.turnCachedTokens,
+				output: a.turnOutputTokens,
 			})
 		}
 		a.history = append(a.history, msg)
@@ -585,18 +586,21 @@ func truncateStr(s string, n int) string {
 
 // ---------------------------------------------------------------- main
 
-func env(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
-}
-
 func run() error {
-	name := os.Getenv("MODEL")
-	if name == "" {
-		return errors.New("set MODEL (and OPENAI_API_KEY, plus OPENAI_BASE_URL if not using OpenAI)")
+	loadDotEnv()
+
+	// Create session store (also initializes config tables and seeds providers)
+	store, err := NewSessionStore()
+	if err != nil {
+		return fmt.Errorf("session store: %w", err)
 	}
+	defer store.Close()
+
+	cfg, err := store.ResolveConfig()
+	if err != nil {
+		return err
+	}
+
 	root, err := os.OpenRoot(".")
 	if err != nil {
 		return err
@@ -614,20 +618,14 @@ func run() error {
 		systemPrompt += "\n\nProject notes (AGENTS.md):\n" + agentsMD
 	}
 
-	// Create session store
-	store, err := NewSessionStore()
-	if err != nil {
-		return fmt.Errorf("session store: %w", err)
-	}
-	defer store.Close()
-
 	// Generate session ID
 	sessionID := fmt.Sprintf("%d", time.Now().UnixNano())
 
 	agent := &Agent{
-		baseURL:      strings.TrimRight(env("OPENAI_BASE_URL", "https://api.openai.com/v1"), "/"),
-		key:          os.Getenv("OPENAI_API_KEY"),
-		model:        name,
+		provider:     cfg.Provider.Name,
+		baseURL:      cfg.BaseURL,
+		key:          cfg.APIKey,
+		model:        cfg.Model,
 		effort:       os.Getenv("EFFORT"),
 		root:         root,
 		contextLimit: limit,
@@ -644,7 +642,7 @@ func run() error {
 		session := &Session{
 			ID:           sessionID,
 			Title:        agent.title,
-			Model:        name,
+			Model:        cfg.Model,
 			CreatedAt:    time.Now().Unix(),
 			Messages:     agent.history,
 			PromptTokens: agent.sessionPromptTokens,
@@ -655,6 +653,53 @@ func run() error {
 	}
 
 	return err
+}
+
+func runInit() error {
+	loadDotEnv()
+
+	store, err := NewSessionStore()
+	if err != nil {
+		return fmt.Errorf("session store: %w", err)
+	}
+	defer store.Close()
+
+	envPath, created, err := ensureEnvTemplate()
+	if err != nil {
+		return err
+	}
+
+	providers, err := store.ListProviders()
+	if err != nil {
+		return err
+	}
+	active, err := store.ActiveProviderName()
+	if err != nil {
+		return err
+	}
+
+	fmt.Println("jokod initialized")
+	fmt.Printf("  database:  ~/.jokod/jokod.db\n")
+	if created {
+		fmt.Printf("  env file:  %s (created)\n", envPath)
+	} else {
+		fmt.Printf("  env file:  %s\n", envPath)
+	}
+	fmt.Println("  providers:")
+	for _, p := range providers {
+		marker := " "
+		if p.Name == active {
+			marker = "*"
+		}
+		keyState := "missing " + p.APIKeyEnv
+		if resolveAPIKey(&p) != "" {
+			keyState = "key set"
+		}
+		fmt.Printf("    %s %-10s %-50s %s\n", marker, p.Name, p.BaseURL, keyState)
+	}
+	fmt.Println()
+	fmt.Printf("Add your API keys to %s and run: jokod\n", envPath)
+	return nil
 }
 
 func loadAgentsMD(root *os.Root) string {
@@ -671,6 +716,13 @@ func loadAgentsMD(root *os.Root) string {
 }
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "--init" || os.Args[1] == "init") {
+		if err := runInit(); err != nil {
+			fmt.Fprintln(os.Stderr, "jokod:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "jokod:", err)
 		os.Exit(1)

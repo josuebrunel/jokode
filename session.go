@@ -37,6 +37,14 @@ func NewSessionStore() (*SessionStore, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := initConfigSchema(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := migrateLegacyMCPConfig(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 
 	// Set file permissions to 0600
 	os.Chmod(dbPath, 0o600)
@@ -239,26 +247,26 @@ func (s *SessionStore) Close() error {
 }
 
 type Session struct {
-	ID             string
-	Title          string
-	Model          string
-	CreatedAt      int64
-	UpdatedAt      int64
-	PromptTokens   int
-	CachedTokens   int
-	OutputTokens   int
-	Messages       []Message
+	ID           string
+	Title        string
+	Model        string
+	CreatedAt    int64
+	UpdatedAt    int64
+	PromptTokens int
+	CachedTokens int
+	OutputTokens int
+	Messages     []Message
 }
 
 type SessionSummary struct {
-	ID             string
-	Title          string
-	Model          string
-	CreatedAt      int64
-	UpdatedAt      int64
-	PromptTokens   int
-	CachedTokens   int
-	OutputTokens   int
+	ID           string
+	Title        string
+	Model        string
+	CreatedAt    int64
+	UpdatedAt    int64
+	PromptTokens int
+	CachedTokens int
+	OutputTokens int
 }
 
 type SearchResult struct {

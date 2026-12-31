@@ -90,17 +90,17 @@ type block struct {
 type tickMsg int // carries the run number, so old tickers die
 
 type model struct {
-	agent     *Agent
-	store     *SessionStore
-	view      viewport.Model
-	input     textarea.Model
-	blocks    []block
-	pending   *approvalMsg
-	cancel    context.CancelFunc // non-nil while the agent is running
-	expanded  bool               // show tool calls instead of a summary
-	planMode  bool               // plan mode: read-only, no write/edit
-	showSessions bool            // showing session list
-	showSearch   bool            // showing search results
+	agent        *Agent
+	store        *SessionStore
+	view         viewport.Model
+	input        textarea.Model
+	blocks       []block
+	pending      *approvalMsg
+	cancel       context.CancelFunc // non-nil while the agent is running
+	expanded     bool               // show tool calls instead of a summary
+	planMode     bool               // plan mode: read-only, no write/edit
+	showSessions bool               // showing session list
+	showSearch   bool               // showing search results
 
 	width, height int
 	title, where  string
@@ -294,6 +294,18 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 		m.agent.model = parts[1]
 		m.add("meta", fmt.Sprintf("Model changed to %s", parts[1]))
 		return nil
+	case "/provider":
+		if len(parts) < 2 {
+			m.showProviders()
+			return nil
+		}
+		return m.switchProvider(strings.ToLower(parts[1]))
+	case "/models":
+		providerName := m.agent.provider
+		if len(parts) > 1 {
+			providerName = strings.ToLower(parts[1])
+		}
+		return m.showModels(providerName)
 	case "/sessions":
 		return m.showSessionList()
 	case "/resume":
@@ -324,6 +336,98 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 		m.add("warn", fmt.Sprintf("Unknown command: %s", parts[0]))
 		return nil
 	}
+}
+
+func (m *model) showProviders() {
+	if m.store == nil {
+		m.add("warn", "Session store not available")
+		return
+	}
+	providers, err := m.store.ListProviders()
+	if err != nil {
+		m.add("warn", fmt.Sprintf("Failed to list providers: %v", err))
+		return
+	}
+	active, _ := m.store.ActiveProviderName()
+	lines := []string{"Providers:"}
+	for _, p := range providers {
+		marker := "  "
+		if p.Name == active {
+			marker = "* "
+		}
+		keyState := "missing " + p.APIKeyEnv
+		if resolveAPIKey(&p) != "" {
+			keyState = "key set"
+		}
+		lines = append(lines, fmt.Sprintf("%s%-10s %-50s %s (model %s)",
+			marker, p.Name, p.BaseURL, keyState, p.DefaultModel))
+	}
+	lines = append(lines, "\nUse /provider <name> to switch")
+	m.blocks = []block{{kind: "meta", text: strings.Join(lines, "\n")}}
+	m.render()
+}
+
+func (m *model) switchProvider(name string) tea.Cmd {
+	if m.store == nil {
+		m.add("warn", "Session store not available")
+		return nil
+	}
+	p, err := m.store.GetProvider(name)
+	if err != nil {
+		m.add("warn", err.Error())
+		return nil
+	}
+	if !p.Enabled {
+		m.add("warn", fmt.Sprintf("Provider %s is disabled", p.Name))
+		return nil
+	}
+	key := resolveAPIKey(p)
+	m.agent.provider = p.Name
+	m.agent.baseURL = effectiveBaseURL(p)
+	m.agent.key = key
+	m.agent.model = p.DefaultModel
+	if err := m.store.SetPref("active_provider", p.Name); err != nil {
+		m.add("warn", fmt.Sprintf("Failed to save provider preference: %v", err))
+		return nil
+	}
+	if key == "" {
+		m.add("warn", fmt.Sprintf("Provider changed to %s (model %s), but %s is not set in ~/.jokod/.env",
+			p.Name, p.DefaultModel, p.APIKeyEnv))
+	} else {
+		m.add("meta", fmt.Sprintf("Provider changed to %s (model %s)", p.Name, p.DefaultModel))
+	}
+	return nil
+}
+
+func (m *model) showModels(providerName string) tea.Cmd {
+	if m.store == nil {
+		m.add("warn", "Session store not available")
+		return nil
+	}
+	if providerName == "" {
+		providerName = m.agent.provider
+	}
+	models, err := m.store.ListModels(providerName)
+	if err != nil {
+		m.add("warn", fmt.Sprintf("Failed to list models: %v", err))
+		return nil
+	}
+	if len(models) == 0 {
+		m.add("meta", fmt.Sprintf("No models found for provider %s", providerName))
+		return nil
+	}
+	lines := []string{fmt.Sprintf("Models for %s:", providerName)}
+	for _, model := range models {
+		marker := "  "
+		if providerName == m.agent.provider && model == m.agent.model {
+			marker = "* "
+		}
+		lines = append(lines, marker+model)
+	}
+	lines = append(lines, "\nUse /model <name> to switch")
+	m.blocks = []block{{kind: "meta", text: strings.Join(lines, "\n")}}
+	m.render()
+	return nil
 }
 
 func (m *model) showSessionList() tea.Cmd {

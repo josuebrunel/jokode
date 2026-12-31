@@ -7,14 +7,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 
 	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
-
-const mcpConfigPath = "~/.jokod/config.json"
 
 type MCPConfig struct {
 	Servers map[string]MCPServerConfig `json:"servers"`
@@ -36,33 +33,38 @@ type MCPManager struct {
 	approvedTools map[string]bool // server:tool -> approved
 }
 
-func LoadMCPConfig() (*MCPConfig, error) {
-	home, err := os.UserHomeDir()
+func (s *SessionStore) LoadMCPConfig() (*MCPConfig, error) {
+	rows, err := s.db.Query(`
+		SELECT name, command, args, env, allowed_tools, safe_tools
+		FROM mcp_servers WHERE enabled = 1
+	`)
 	if err != nil {
 		return nil, err
 	}
-	configPath := filepath.Join(home, ".jokod", "config.json")
+	defer rows.Close()
 
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return &MCPConfig{Servers: make(map[string]MCPServerConfig)}, nil
+	config := &MCPConfig{Servers: make(map[string]MCPServerConfig)}
+	for rows.Next() {
+		var name, command, argsJSON, envJSON, allowedJSON, safeJSON string
+		if err := rows.Scan(&name, &command, &argsJSON, &envJSON, &allowedJSON, &safeJSON); err != nil {
+			return nil, err
 		}
-		return nil, err
+		sc := MCPServerConfig{Command: command}
+		_ = json.Unmarshal([]byte(argsJSON), &sc.Args)
+		_ = json.Unmarshal([]byte(envJSON), &sc.Env)
+		_ = json.Unmarshal([]byte(allowedJSON), &sc.AllowedTools)
+		_ = json.Unmarshal([]byte(safeJSON), &sc.SafeTools)
+		config.Servers[name] = sc
 	}
-
-	var config MCPConfig
-	if err := json.Unmarshal(data, &config); err != nil {
-		return nil, err
-	}
-	if config.Servers == nil {
-		config.Servers = make(map[string]MCPServerConfig)
-	}
-	return &config, nil
+	return config, rows.Err()
 }
 
-func NewMCPManager() (*MCPManager, error) {
-	config, err := LoadMCPConfig()
+func LoadMCPConfig(store *SessionStore) (*MCPConfig, error) {
+	return store.LoadMCPConfig()
+}
+
+func NewMCPManager(store *SessionStore) (*MCPManager, error) {
+	config, err := LoadMCPConfig(store)
 	if err != nil {
 		return nil, err
 	}
