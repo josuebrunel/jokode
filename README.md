@@ -62,7 +62,8 @@ go build -o jokod .
 - **Multi-provider**: OpenAI, Anthropic/Claude, Google, DeepSeek, OpenCode, NVIDIA, OpenRouter, Groq, Mistral, and xAI via OpenAI-compatible endpoints
 - **DB-backed model catalog**: Curated providers and recent models are embedded from `catalog.json`, stored in SQLite, and can be refreshed from the public repo with `jokod sync`
 - **CLI workflows**: List sessions, resume or continue sessions, list models, and run prompts headlessly with `--run`/`run` and `--auto`
-- **TUI**: Bubble Tea v2 with a transcript sidebar, token usage, and diff viewer
+- **TUI**: Bubble Tea v2 with a transcript sidebar, dynamic action status (`Waiting for model…`, `Thinking…`, `Preparing shell command…`), token usage, and diff viewer
+- **API key prompt**: Type, bracketed-paste, or `Ctrl+V` an API key, masked while entering
 - **Slim read tool**: Optional offset/limit (default 200 lines), numbered lines, remaining lines note
 - **Helpful edit errors**: Shows line numbers for zero/multiple matches
 - **Output filter**: Strips ANSI, collapses repeats, caps at 8K (head+tail), special handling for `go test`
@@ -98,6 +99,7 @@ go build -o jokod .
 | `Ctrl+F` | Favorite/unfavorite highlighted model (when picker is open) |
 | `Ctrl+V` | Cycle variant in the model picker (`low`, `medium`, `high`, default) |
 | `Ctrl+U` | Clear model search or API key input |
+| `Ctrl+V` | Paste into the API key prompt or model search |
 | `Esc` | Close the model picker or cancel the API key prompt |
 | `/clear` | Clear history |
 | `/compact` | Prune history now |

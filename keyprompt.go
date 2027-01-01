@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -27,6 +28,8 @@ func (m *model) handleKeyPromptKey(key string, text string) tea.Cmd {
 	case "ctrl+u":
 		p.input = ""
 		p.err = ""
+	case "ctrl+v":
+		return pasteFromClipboard()
 	case "backspace":
 		r := []rune(p.input)
 		if len(r) > 0 {
@@ -45,6 +48,25 @@ func (m *model) handleKeyPromptKey(key string, text string) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+func (m *model) pasteAPIKey(content string) {
+	p := m.keyPrompt
+	if p == nil {
+		return
+	}
+	var b strings.Builder
+	for _, r := range content {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	if b.Len() == 0 {
+		return
+	}
+	p.input += b.String()
+	p.err = ""
 }
 
 func (m *model) submitAPIKeyPrompt() {
@@ -69,6 +91,7 @@ func (m *model) submitAPIKeyPrompt() {
 		p.err = err.Error()
 		return
 	}
+	m.refreshModelName()
 	m.keyPrompt = nil
 	m.completeDismissed = false
 	meta := fmt.Sprintf("Model changed to %s (%s)", p.choice.Model, p.choice.ProviderLabel)
@@ -112,7 +135,7 @@ func (m *model) keyPromptView() string {
 		"",
 		fieldLine,
 		"",
-		mutedOn.Render(" enter save  ·  esc cancel"),
+		mutedOn.Render(" enter save  ·  ctrl+v paste  ·  esc cancel"),
 	}
 	if p.err != "" {
 		lines = append(lines, warn.Render(" "+p.err))

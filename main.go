@@ -205,10 +205,18 @@ func findAllMatches(content, substr string) []matchLoc {
 
 // ---------------------------------------------------------------- agent loop
 
+const (
+	phaseWaiting    = "waiting"
+	phaseThinking   = "thinking"
+	phaseResponding = "responding"
+	phaseTool       = "tool"
+)
+
 // Events the agent goroutine sends to the UI.
 type (
 	deltaMsg    string
 	toolMsg     string
+	phaseMsg    struct{ phase string }
 	approvalMsg struct {
 		prompt   string
 		reply    chan bool
@@ -247,6 +255,9 @@ func (a *Agent) resetSessionUsage() {
 // stream does one model turn, forwarding text deltas as they arrive.
 func (a *Agent) stream(ctx context.Context) (Message, error) {
 	msg := Message{Role: "assistant"}
+	if a.send != nil {
+		a.send(phaseMsg{phase: phaseWaiting})
+	}
 	payload := map[string]any{
 		"model": a.model, "messages": a.history, "tools": tools, "stream": true,
 		"stream_options": map[string]bool{"include_usage": true},

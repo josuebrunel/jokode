@@ -10,8 +10,23 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// clipboardWrite writes text to the system clipboard. Tests replace it.
-var clipboardWrite = writeSystemClipboard
+// clipboardWrite/read access the system clipboard. Tests replace them.
+var (
+	clipboardWrite = writeSystemClipboard
+	clipboardRead  = readSystemClipboard
+)
+
+type clipboardReadErrMsg struct{ err error }
+
+func pasteFromClipboard() tea.Cmd {
+	return func() tea.Msg {
+		text, err := clipboardRead()
+		if err != nil {
+			return clipboardReadErrMsg{err: err}
+		}
+		return tea.PasteMsg{Content: text}
+	}
+}
 
 func copyToClipboard(text string) tea.Cmd {
 	return func() tea.Msg {
@@ -41,6 +56,23 @@ func writeSystemClipboard(text string) error {
 	return lastErr
 }
 
+func readSystemClipboard() (string, error) {
+	cmds := clipboardReadCommands()
+	if len(cmds) == 0 {
+		return "", errors.New("no clipboard utility found")
+	}
+	var lastErr error
+	for _, args := range cmds {
+		out, err := exec.Command(args[0], args[1:]...).Output()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		return string(out), nil
+	}
+	return "", lastErr
+}
+
 func clipboardCommands() [][]string {
 	var candidates [][]string
 	switch runtime.GOOS {
@@ -57,6 +89,33 @@ func clipboardCommands() [][]string {
 			[]string{"xsel", "--input", "--clipboard"},
 			[]string{"wl-copy"},
 			[]string{"termux-clipboard-set"},
+		)
+	}
+	var cmds [][]string
+	for _, args := range candidates {
+		if _, err := exec.LookPath(args[0]); err == nil {
+			cmds = append(cmds, args)
+		}
+	}
+	return cmds
+}
+
+func clipboardReadCommands() [][]string {
+	var candidates [][]string
+	switch runtime.GOOS {
+	case "darwin":
+		candidates = append(candidates, []string{"pbpaste"})
+	case "windows":
+		candidates = append(candidates, []string{"powershell.exe", "-NoProfile", "-Command", "Get-Clipboard"})
+	default:
+		if os.Getenv("WAYLAND_DISPLAY") != "" {
+			candidates = append(candidates, []string{"wl-paste", "--no-newline"})
+		}
+		candidates = append(candidates,
+			[]string{"xclip", "-out", "-selection", "clipboard"},
+			[]string{"xsel", "--output", "--clipboard"},
+			[]string{"wl-paste", "--no-newline"},
+			[]string{"termux-clipboard-get"},
 		)
 	}
 	var cmds [][]string

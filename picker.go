@@ -326,6 +326,7 @@ func (m *model) selectPickerModel() {
 		p.err = err.Error()
 		return
 	}
+	m.refreshModelName()
 	m.picker = nil
 	m.completeDismissed = false
 	meta := fmt.Sprintf("Model changed to %s (%s)", c.Model, c.ProviderLabel)

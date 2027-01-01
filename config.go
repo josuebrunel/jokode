@@ -717,6 +717,23 @@ func (s *SessionStore) ListModels(providerName string) ([]string, error) {
 	return catalogModelIDs(s.db, providerName)
 }
 
+// ModelDisplayName returns the catalog display name for a model, or an empty
+// string when the catalog has no entry for it.
+func (s *SessionStore) ModelDisplayName(providerName, model string) string {
+	if s.db == nil {
+		return ""
+	}
+	var name string
+	err := s.db.QueryRow(`
+		SELECT name FROM catalog_models
+		WHERE provider = ? AND model_id = ?
+	`, strings.ToLower(strings.TrimSpace(providerName)), strings.TrimSpace(model)).Scan(&name)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(name)
+}
+
 func (s *SessionStore) ActiveProviderName() (string, error) {
 	s.cfgMu.Lock()
 	name := ""

@@ -135,6 +135,9 @@ type model struct {
 	cancel       context.CancelFunc // non-nil while the agent is running
 	expanded     bool               // show tool calls instead of a summary
 	planMode     bool               // plan mode: read-only, no write/edit
+	phase        string             // current run activity for the status line
+	toolAction   string             // status text for the active tool call
+	modelName    string             // display name of the active model
 	showSessions bool               // showing session list
 	showSearch   bool               // showing search results
 	picker       *modelPicker
@@ -191,7 +194,20 @@ func newModel(a *Agent) *model {
 	}
 	vp := viewport.New()
 	vp.SoftWrap = true
-	return &model{agent: a, store: a.store, view: vp, input: ta, title: "New session", where: where(), limit: limit}
+	m := &model{agent: a, store: a.store, view: vp, input: ta, title: "New session", where: where(), limit: limit, phase: phaseWaiting}
+	m.refreshModelName()
+	return m
+}
+
+func (m *model) refreshModelName() {
+	name := ""
+	if m.store != nil && m.agent != nil {
+		name = m.store.ModelDisplayName(m.agent.provider, m.agent.model)
+	}
+	if name == "" && m.agent != nil {
+		name = m.agent.model
+	}
+	m.modelName = name
 }
 
 func (m *model) Init() tea.Cmd { return textarea.Blink }
@@ -396,6 +412,7 @@ func (m *model) submit() tea.Cmd {
 	m.view.GotoBottom()
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel, m.started, m.chars = cancel, time.Now(), 0
+	m.phase, m.toolAction = phaseWaiting, ""
 	m.run++
 	agent := func() tea.Msg { m.agent.Run(ctx, fullPrompt, planMode); return nil }
 	return tea.Batch(agent, m.tick())
@@ -540,6 +557,7 @@ func (m *model) switchProvider(name string) tea.Cmd {
 	m.agent.baseURL = effectiveBaseURL(p, "")
 	m.agent.key = key
 	m.agent.model = p.DefaultModel
+	m.refreshModelName()
 	if key == "" {
 		m.add("warn", fmt.Sprintf("Provider changed to %s (model %s), but providers.%s.api_key is not set in %s (or %s)",
 			p.Name, p.DefaultModel, p.Name, m.store.ConfigPath(), p.APIKeyEnv))
@@ -793,12 +811,22 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.tick()
 	case deltaMsg:
 		m.chars += len(msg)
+		m.phase = phaseResponding
 		m.add("assistant", string(msg))
 		return m, nil
+	case phaseMsg:
+		m.phase = msg.phase
+		if msg.phase != phaseTool {
+			m.toolAction = ""
+		}
+		return m, nil
 	case toolMsg:
+		m.phase = phaseTool
+		m.toolAction = toolStatusAction(string(msg))
 		m.add("tool", string(msg))
 		return m, nil
 	case thoughtMsg:
+		m.phase = phaseThinking
 		m.add("thought", "")
 		return m, nil
 	case usageMsg:
@@ -856,6 +884,24 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.notice = "Copied selection to clipboard"
 			return m, copyToClipboard(text)
+		}
+		return m, nil
+	case tea.PasteMsg:
+		m.notice = ""
+		m.clearSelection()
+		if m.keyPrompt != nil {
+			m.pasteAPIKey(msg.Content)
+			return m, nil
+		}
+		if m.picker != nil && m.picker.open {
+			m.picker.appendText(strings.ReplaceAll(clean(msg.Content), "\n", " "))
+			return m, nil
+		}
+	case clipboardReadErrMsg:
+		if m.keyPrompt != nil {
+			m.keyPrompt.err = "Clipboard paste failed: " + msg.err.Error()
+		} else if m.picker != nil && m.picker.open {
+			m.picker.err = "Clipboard paste failed: " + msg.err.Error()
 		}
 		return m, nil
 	case tea.KeyPressMsg:
@@ -971,13 +1017,58 @@ func (m *model) waiting() string {
 		return warn.Render("Waiting for your approval: y / n")
 	case m.cancel != nil:
 		return lipgloss.NewStyle().Foreground(blue).Render(spinner[m.frame%len(spinner)]) +
-			text.Render(" "+short("Waiting for "+m.agent.model+"…", m.mainW()/2)) +
+			text.Render(" "+m.statusText()) +
 			muted.Render(fmt.Sprintf(" (%ds · ↓ ~%s tokens · esc to interrupt)",
 				int(time.Since(m.started).Seconds()), kilo(m.chars/4)))
 	case m.notice != "":
 		return muted.Render(m.notice)
 	}
 	return ""
+}
+
+func (m *model) statusText() string {
+	switch m.phase {
+	case phaseThinking:
+		return "Thinking…"
+	case phaseResponding:
+		return "Generating response…"
+	case phaseTool:
+		if m.toolAction != "" {
+			return m.toolAction
+		}
+		return "Preparing tool call…"
+	default:
+		name := m.modelName
+		if name == "" && m.agent != nil {
+			name = m.agent.model
+		}
+		return "Waiting for " + short(name, m.mainW()/2) + "…"
+	}
+}
+
+func toolStatusAction(summary string) string {
+	name, _, _ := strings.Cut(strings.TrimSpace(summary), " ")
+	switch name {
+	case "bash":
+		return "Preparing shell command…"
+	case "write":
+		return "Preparing file write…"
+	case "edit":
+		return "Preparing file edit…"
+	case "read":
+		return "Reading file…"
+	case "search":
+		return "Searching the web…"
+	case "fetch":
+		return "Fetching page…"
+	case "mcp":
+		return "Preparing tool call…"
+	default:
+		if name == "" {
+			return "Preparing tool call…"
+		}
+		return "Preparing " + name + "…"
+	}
 }
 
 func (m *model) prompt() string {

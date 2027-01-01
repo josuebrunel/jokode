@@ -43,6 +43,6 @@ If this is not a git repository yet, run `git init` and commit the current code 
 
 ## Done when
 - `go vet ./...` and `go test ./...` pass.
-- Tests cover the filter, `edit` errors, `read` paging, history pruning, plan mode refusals, session resume, history search, passage selection, blocked addresses, MCP allow lists against a fake server, CLI arg parsing, catalog sync/validation, headless run, mode colors, transcript selection, and `/copy` clipboard copying.
+- Tests cover the filter, `edit` errors, `read` paging, history pruning, plan mode refusals, session resume, history search, passage selection, blocked addresses, MCP allow lists against a fake server, CLI arg parsing, catalog sync/validation, headless run, mode colors, transcript selection, `/copy` clipboard copying, API key paste, and action-specific status text.
 - A test with a fake SSE server runs a full tool-call loop.
 - You have told me what you changed, what you could not verify and the line count.

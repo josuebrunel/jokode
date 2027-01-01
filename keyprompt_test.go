@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 func TestSelectPickerModelPromptsForAPIKey(t *testing.T) {
@@ -127,5 +129,76 @@ func TestSetProviderAPIKeyErrors(t *testing.T) {
 	}
 	if err := store.SetProviderAPIKey("missing", "sk-test"); err == nil {
 		t.Error("expected error for unknown provider")
+	}
+}
+
+func TestKeyPromptAcceptsBracketedPaste(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	clearConfigEnv(t)
+	store, err := NewSessionStore()
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+	defer store.Close()
+
+	agent := &Agent{store: store, provider: "openai", model: "gpt-6.3-astra"}
+	m := newModel(agent)
+	m.width, m.height = 120, 35
+	m.keyPrompt = &apiKeyPrompt{
+		choice: modelChoice{Provider: "deepseek", ProviderLabel: "DeepSeek", Model: "deepseek-flash"},
+	}
+	m.Update(tea.PasteMsg{Content: " sk-pasted-key\n"})
+	if m.keyPrompt.input != "sk-pasted-key" {
+		t.Fatalf("pasted input = %q, want sk-pasted-key", m.keyPrompt.input)
+	}
+	m.handleKeyPromptKey("enter", "")
+	if m.keyPrompt != nil {
+		t.Fatalf("key prompt should close after paste + enter, err=%q", m.keyPrompt.err)
+	}
+	cfg := readConfigJSON(t, store.ConfigPath())
+	if cfg.Providers["deepseek"].APIKey != "sk-pasted-key" {
+		t.Errorf("saved key = %q, want sk-pasted-key", cfg.Providers["deepseek"].APIKey)
+	}
+}
+
+func TestKeyPromptCtrlVPastesClipboard(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	clearConfigEnv(t)
+	store, err := NewSessionStore()
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+	defer store.Close()
+
+	oldRead := clipboardRead
+	clipboardRead = func() (string, error) { return " sk-clipboard-key\n", nil }
+	t.Cleanup(func() { clipboardRead = oldRead })
+
+	agent := &Agent{store: store, provider: "openai", model: "gpt-6.3-astra"}
+	m := newModel(agent)
+	m.width, m.height = 120, 35
+	m.keyPrompt = &apiKeyPrompt{
+		choice: modelChoice{Provider: "deepseek", ProviderLabel: "DeepSeek", Model: "deepseek-flash"},
+	}
+	cmd := m.handleKeyPromptKey("ctrl+v", "")
+	if cmd == nil {
+		t.Fatal("ctrl+v should schedule clipboard read")
+	}
+	msg := cmd()
+	paste, ok := msg.(tea.PasteMsg)
+	if !ok {
+		t.Fatalf("clipboard command returned %T, want tea.PasteMsg", msg)
+	}
+	m.Update(paste)
+	if m.keyPrompt.input != "sk-clipboard-key" {
+		t.Fatalf("pasted input = %q, want sk-clipboard-key", m.keyPrompt.input)
+	}
+}
+
+func TestPasteStillReachesMainInput(t *testing.T) {
+	m := newUITestModel(120, 35)
+	m.Update(tea.PasteMsg{Content: "hello world"})
+	if got := m.input.Value(); got != "hello world" {
+		t.Fatalf("main input after paste = %q, want hello world", got)
 	}
 }
