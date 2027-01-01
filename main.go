@@ -217,6 +217,7 @@ type (
 	deltaMsg        string
 	thoughtDeltaMsg string
 	toolMsg         string
+	toolStartMsg    struct{ name, detail string }
 	phaseMsg        struct{ phase string }
 	approvalMsg     struct {
 		prompt   string
@@ -493,6 +494,11 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 		}
 	}
 
+	detail := ""
+	if name == "bash" {
+		detail = args.Command
+	}
+	a.send(toolStartMsg{name: name, detail: detail})
 	out, err := runTool(ctx, a.root, name, args, a.planMode)
 	if err != nil {
 		out += "\nerror: " + err.Error()

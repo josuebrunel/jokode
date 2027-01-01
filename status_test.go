@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -37,8 +40,22 @@ func TestStatusTextChangesWithAction(t *testing.T) {
 	m.Update(toolMsg("bash ls -la"))
 	check("Preparing shell command…")
 
+	baseHeight := m.view.Height()
+	m.Update(toolStartMsg{name: "bash", detail: "ls -la"})
+	check("Running shell…")
+	check("$ ls -la")
+	if m.view.Height() != baseHeight-1 {
+		t.Errorf("status detail should reserve one line: got %d, want %d", m.view.Height(), baseHeight-1)
+	}
+
 	m.Update(phaseMsg{phase: phaseWaiting})
 	check("Waiting for DeepSeek V4.1 Flash 1214 Free…")
+	if strings.Contains(ansi.Strip(m.waiting()), "$ ls -la") {
+		t.Errorf("shell detail should clear on next phase: %q", ansi.Strip(m.waiting()))
+	}
+	if m.view.Height() != baseHeight {
+		t.Errorf("view height should restore after shell detail clears: got %d, want %d", m.view.Height(), baseHeight)
+	}
 }
 
 func TestToolStatusActions(t *testing.T) {
@@ -60,6 +77,51 @@ func TestToolStatusActions(t *testing.T) {
 		if got := toolStatusAction(tc.summary); got != tc.want {
 			t.Errorf("toolStatusAction(%q) = %q, want %q", tc.summary, got, tc.want)
 		}
+	}
+}
+
+func TestBashCallSendsStartStatusAfterApproval(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	defer root.Close()
+
+	var msgs []tea.Msg
+	agent := &Agent{
+		root: root,
+		send: func(msg tea.Msg) {
+			msgs = append(msgs, msg)
+			if approval, ok := msg.(approvalMsg); ok {
+				approval.reply <- true
+			}
+		},
+	}
+	out := agent.call(context.Background(), testToolCall("bash", `{"command":"echo hi"}`))
+	if !strings.Contains(out, "hi") {
+		t.Fatalf("bash output = %q", out)
+	}
+	approvalIdx, startIdx := -1, -1
+	var start *toolStartMsg
+	for i, msg := range msgs {
+		switch v := msg.(type) {
+		case approvalMsg:
+			approvalIdx = i
+		case toolStartMsg:
+			startIdx = i
+			cp := v
+			start = &cp
+		}
+	}
+	if approvalIdx < 0 || start == nil {
+		t.Fatalf("messages = %+v, want approval then toolStartMsg", msgs)
+	}
+	if startIdx < approvalIdx {
+		t.Errorf("toolStartMsg index %d before approval index %d", startIdx, approvalIdx)
+	}
+	if start.name != "bash" || start.detail != "echo hi" {
+		t.Errorf("toolStartMsg = %+v", *start)
 	}
 }
 

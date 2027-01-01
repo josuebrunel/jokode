@@ -112,6 +112,19 @@ func TestTranscriptFoldsThoughtAndHidesModeNote(t *testing.T) {
 	if !strings.Contains(content, "Hey! Ready when you are.") {
 		t.Errorf("assistant answer missing:\n%s", content)
 	}
+	if len(m.blocks) == 0 || m.blocks[0].duration <= 0 {
+		t.Errorf("thought duration was not finalized: %+v", m.blocks)
+	}
+	m.blocks[0].duration = 343 * time.Millisecond
+	m.expanded = true
+	m.render()
+	expanded := ansi.Strip(m.view.GetContent())
+	if !strings.Contains(expanded, "Thought: 343ms") {
+		t.Errorf("expanded thought missing header:\n%s", expanded)
+	}
+	if !strings.Contains(expanded, "secret plan") {
+		t.Errorf("expanded thought missing text:\n%s", expanded)
+	}
 
 	m.planMode = true
 	m.input.SetValue("Hi buddy")

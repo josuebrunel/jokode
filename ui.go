@@ -87,9 +87,11 @@ func pct(n, of int) int {
 // ---------------------------------------------------------------- model
 
 type block struct {
-	kind string // user, assistant, tool, thought, meta, runmeta, warn
-	text string
-	mode string // optional mode label for runmeta
+	kind     string // user, assistant, tool, thought, meta, runmeta, warn
+	text     string
+	mode     string        // optional mode label for runmeta
+	started  time.Time     // when an open thought block started
+	duration time.Duration // completed thought duration
 }
 
 type selectionPos struct {
@@ -138,6 +140,7 @@ type model struct {
 	planMode     bool               // plan mode: read-only, no write/edit
 	phase        string             // current run activity for the status line
 	toolAction   string             // status text for the active tool call
+	toolDetail   string             // active shell command shown under the status line
 	modelName    string             // display name of the active model
 	runOutput    int                // output tokens accumulated this run
 	showSessions bool               // showing session list
@@ -300,9 +303,13 @@ func (m *model) completionView() string {
 }
 
 func (m *model) updateViewHeight() {
-	h := max(m.height-9, 1)
+	extra := 0
+	if m.statusDetail() != "" {
+		extra = 1
+	}
+	h := max(m.height-9-extra, 1)
 	if n := len(m.completions()); n > 0 {
-		h = max(m.height-9-n, 1)
+		h = max(m.height-9-extra-n, 1)
 	}
 	m.view.SetHeight(h)
 }
@@ -322,12 +329,25 @@ func (m *model) appendThought(s string) {
 	if s == "" {
 		return
 	}
-	if n := len(m.blocks); n > 0 && m.blocks[n-1].kind == "thought" {
+	if n := len(m.blocks); n > 0 && m.blocks[n-1].kind == "thought" && !m.blocks[n-1].started.IsZero() {
 		m.blocks[n-1].text += s
 	} else {
-		m.blocks = append(m.blocks, block{kind: "thought", text: s})
+		m.blocks = append(m.blocks, block{kind: "thought", text: s, started: time.Now()})
 	}
 	m.render()
+}
+
+func (m *model) finalizeThought() {
+	n := len(m.blocks)
+	if n == 0 {
+		return
+	}
+	b := &m.blocks[n-1]
+	if b.kind != "thought" || b.started.IsZero() {
+		return
+	}
+	b.duration = time.Since(b.started)
+	b.started = time.Time{}
 }
 
 // render rebuilds the transcript. Runs of tool calls and thoughts fold into
@@ -383,7 +403,17 @@ func (m *model) render() {
 			label := lipgloss.NewStyle().Foreground(accent).Render(b.mode)
 			out = append(out, muted.Render("  ")+label+muted.Render(" · "+b.text))
 		case "thought":
-			out = append(out, muted.PaddingLeft(2).Width(m.mainW()).Render(b.text))
+			header := "Thought"
+			if b.duration > 0 {
+				header += ": " + b.duration.Round(time.Millisecond).String()
+			}
+			box := lipgloss.NewStyle().
+				Border(lipgloss.NormalBorder(), false, false, false, true).
+				BorderForeground(lipgloss.Color("#3a3a3a")).
+				PaddingLeft(1).
+				Width(max(m.mainW()-3, 10)).
+				Render(muted.Render(header) + "\n" + muted.Render(b.text))
+			out = append(out, box)
 		case "warn":
 			out = append(out, warn.Render("  "+b.text))
 		default:
@@ -444,7 +474,7 @@ func (m *model) submit() tea.Cmd {
 	m.view.GotoBottom()
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel, m.started, m.chars, m.runOutput = cancel, time.Now(), 0, 0
-	m.phase, m.toolAction = phaseWaiting, ""
+	m.phase, m.toolAction, m.toolDetail = phaseWaiting, "", ""
 	m.run++
 	agent := func() tea.Msg { m.agent.Run(ctx, fullPrompt, planMode); return nil }
 	return tea.Batch(agent, m.tick())
@@ -844,22 +874,40 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case deltaMsg:
 		m.chars += len(msg)
 		m.phase = phaseResponding
+		m.finalizeThought()
 		m.add("assistant", string(msg))
 		return m, nil
 	case phaseMsg:
 		m.phase = msg.phase
 		if msg.phase != phaseTool {
-			m.toolAction = ""
+			m.toolAction, m.toolDetail = "", ""
 		}
+		m.updateViewHeight()
 		return m, nil
 	case toolMsg:
 		m.phase = phaseTool
 		m.toolAction = toolStatusAction(string(msg))
+		m.toolDetail = ""
+		m.finalizeThought()
 		m.add("tool", string(msg))
+		return m, nil
+	case toolStartMsg:
+		m.phase = phaseTool
+		if action := toolRunningAction(msg.name); action != "" {
+			m.toolAction = action
+		}
+		if msg.name == "bash" {
+			m.toolDetail = msg.detail
+		} else {
+			m.toolDetail = ""
+		}
+		m.updateViewHeight()
 		return m, nil
 	case thoughtMsg:
 		m.phase = phaseThinking
-		m.add("thought", "")
+		m.finalizeThought()
+		m.blocks = append(m.blocks, block{kind: "thought", started: time.Now()})
+		m.render()
 		return m, nil
 	case thoughtDeltaMsg:
 		m.phase = phaseThinking
@@ -884,8 +932,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.view.GotoBottom()
 		return m, nil
 	case doneMsg:
+		m.finalizeThought()
 		m.cancel()
 		m.cancel, m.pending = nil, nil
+		m.toolDetail = ""
 		if msg.err != nil {
 			m.add("warn", "error: "+msg.err.Error())
 		}
@@ -1067,10 +1117,14 @@ func (m *model) waiting() string {
 	case m.pending != nil:
 		return warn.Render("Waiting for your approval: y / n")
 	case m.cancel != nil:
-		return lipgloss.NewStyle().Foreground(blue).Render(spinner[m.frame%len(spinner)]) +
+		line := lipgloss.NewStyle().Foreground(blue).Render(spinner[m.frame%len(spinner)]) +
 			text.Render(" "+m.statusText()) +
 			muted.Render(fmt.Sprintf(" (%ds · ↓ ~%s tokens · esc to interrupt)",
 				int(time.Since(m.started).Seconds()), kilo(m.chars/4)))
+		if detail := m.statusDetail(); detail != "" {
+			line += "\n" + muted.Render("$ "+short(detail, max(m.mainW()-2, 10)))
+		}
+		return line
 	case m.notice != "":
 		return muted.Render(m.notice)
 	}
@@ -1097,6 +1151,34 @@ func formatRunStats(elapsed time.Duration, tokens int) string {
 		rate = float64(tokens) / secs
 	}
 	return fmt.Sprintf("%.1fs · %.1f tok/s", secs, rate)
+}
+
+func (m *model) statusDetail() string {
+	if m.phase != phaseTool || m.toolDetail == "" {
+		return ""
+	}
+	return m.toolDetail
+}
+
+func toolRunningAction(name string) string {
+	switch name {
+	case "bash":
+		return "Running shell…"
+	case "read":
+		return "Reading file…"
+	case "write":
+		return "Writing file…"
+	case "edit":
+		return "Applying edit…"
+	case "search":
+		return "Searching the web…"
+	case "fetch":
+		return "Fetching page…"
+	case "mcp":
+		return "Running tool…"
+	default:
+		return ""
+	}
 }
 
 func (m *model) statusText() string {
