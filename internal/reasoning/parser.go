@@ -1,22 +1,22 @@
-package main
+package reasoning
 
 import "strings"
 
-type contentSegmentKind int
+type SegmentKind int
 
 const (
-	contentVisible contentSegmentKind = iota
-	contentThought
+	Visible SegmentKind = iota
+	Thought
 )
 
-type contentSegment struct {
-	kind contentSegmentKind
-	text string
+type Segment struct {
+	Kind SegmentKind
+	Text string
 }
 
 // thoughtTagParser splits inline <thought>...</thought> sections out of
 // streamed assistant content, holding back partial tags across chunks.
-type thoughtTagParser struct {
+type Parser struct {
 	inThought bool
 	buf       string
 }
@@ -26,14 +26,14 @@ const (
 	thoughtCloseTag = "</thought>"
 )
 
-func (p *thoughtTagParser) feed(chunk string) []contentSegment {
+func (p *Parser) Feed(chunk string) []Segment {
 	p.buf += chunk
-	var segs []contentSegment
+	var segs []Segment
 	for len(p.buf) > 0 {
 		if p.inThought {
 			if idx := strings.Index(p.buf, thoughtCloseTag); idx >= 0 {
 				if idx > 0 {
-					segs = appendSegment(segs, contentThought, p.buf[:idx])
+					segs = appendSegment(segs, Thought, p.buf[:idx])
 				}
 				p.buf = p.buf[idx+len(thoughtCloseTag):]
 				p.inThought = false
@@ -41,14 +41,14 @@ func (p *thoughtTagParser) feed(chunk string) []contentSegment {
 			}
 			keep := partialTagSuffix(p.buf, thoughtCloseTag)
 			if emit := len(p.buf) - keep; emit > 0 {
-				segs = appendSegment(segs, contentThought, p.buf[:emit])
+				segs = appendSegment(segs, Thought, p.buf[:emit])
 				p.buf = p.buf[emit:]
 			}
 			break
 		}
 		if idx := strings.Index(p.buf, thoughtOpenTag); idx >= 0 {
 			if idx > 0 {
-				segs = appendSegment(segs, contentVisible, p.buf[:idx])
+				segs = appendSegment(segs, Visible, p.buf[:idx])
 			}
 			p.buf = p.buf[idx+len(thoughtOpenTag):]
 			p.inThought = true
@@ -56,7 +56,7 @@ func (p *thoughtTagParser) feed(chunk string) []contentSegment {
 		}
 		keep := partialTagSuffix(p.buf, thoughtOpenTag)
 		if emit := len(p.buf) - keep; emit > 0 {
-			segs = appendSegment(segs, contentVisible, p.buf[:emit])
+			segs = appendSegment(segs, Visible, p.buf[:emit])
 			p.buf = p.buf[emit:]
 		}
 		break
@@ -64,17 +64,17 @@ func (p *thoughtTagParser) feed(chunk string) []contentSegment {
 	return segs
 }
 
-func (p *thoughtTagParser) flush() []contentSegment {
+func (p *Parser) Flush() []Segment {
 	if p.buf == "" {
 		return nil
 	}
-	kind := contentVisible
+	kind := Visible
 	if p.inThought {
-		kind = contentThought
+		kind = Thought
 	}
-	seg := contentSegment{kind: kind, text: p.buf}
+	seg := Segment{Kind: kind, Text: p.buf}
 	p.buf = ""
-	return []contentSegment{seg}
+	return []Segment{seg}
 }
 
 func partialTagSuffix(s, tag string) int {
@@ -87,13 +87,13 @@ func partialTagSuffix(s, tag string) int {
 	return 0
 }
 
-func appendSegment(segs []contentSegment, kind contentSegmentKind, text string) []contentSegment {
+func appendSegment(segs []Segment, kind SegmentKind, text string) []Segment {
 	if text == "" {
 		return segs
 	}
-	if n := len(segs); n > 0 && segs[n-1].kind == kind {
-		segs[n-1].text += text
+	if n := len(segs); n > 0 && segs[n-1].Kind == kind {
+		segs[n-1].Text += text
 		return segs
 	}
-	return append(segs, contentSegment{kind: kind, text: text})
+	return append(segs, Segment{Kind: kind, Text: text})
 }

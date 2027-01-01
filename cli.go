@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"text/tabwriter"
+
+	"github.com/josuebrunel/jokod/internal/permissions"
 )
 
 type cliCommand int
@@ -50,19 +52,6 @@ func (s *stringListFlag) Set(v string) error {
 	}
 	*s = append(*s, v)
 	return nil
-}
-
-func parsePermissionFlag(raw string) (string, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "", fmt.Errorf("permission requires a tool")
-	}
-	tool, target, _ := strings.Cut(raw, ":")
-	tool = strings.ToLower(strings.TrimSpace(tool))
-	if tool == "" {
-		return "", fmt.Errorf("permission requires a tool")
-	}
-	return permissionKey(tool, strings.TrimSpace(target)), nil
 }
 
 func parseArgs(args []string) (cliOptions, error) {
@@ -144,7 +133,7 @@ func parseArgs(args []string) (cliOptions, error) {
 	if len(allowFlags) > 0 || len(denyFlags) > 0 {
 		opts.permissions = make(map[string]string, len(allowFlags)+len(denyFlags))
 		for _, raw := range allowFlags {
-			key, err := parsePermissionFlag(raw)
+			key, err := permissions.ParseRuleFlag(raw)
 			if err != nil {
 				return opts, err
 			}
@@ -154,7 +143,7 @@ func parseArgs(args []string) (cliOptions, error) {
 			opts.permissions[key] = "allow"
 		}
 		for _, raw := range denyFlags {
-			key, err := parsePermissionFlag(raw)
+			key, err := permissions.ParseRuleFlag(raw)
 			if err != nil {
 				return opts, err
 			}
@@ -179,7 +168,7 @@ func parseArgs(args []string) (cliOptions, error) {
 			if action != "allow" && action != "deny" && action != "ask" {
 				return opts, fmt.Errorf("unknown permission action: %s", argsLeft[0])
 			}
-			key, err := parsePermissionFlag(argsLeft[1])
+			key, err := permissions.ParseRuleFlag(argsLeft[1])
 			if err != nil {
 				return opts, err
 			}
@@ -506,7 +495,7 @@ func runPermissions(opts cliOptions) error {
 	if opts.permissionAct == "" || opts.permissionAct == "list" {
 		return writePermissions(os.Stdout, store)
 	}
-	tool, target := splitPermissionKey(opts.permissionRule)
+	tool, target := permissions.SplitKey(opts.permissionRule)
 	if err := store.SetPermissionRule(tool, target, opts.permissionAct); err != nil {
 		return err
 	}

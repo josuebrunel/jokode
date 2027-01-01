@@ -18,10 +18,10 @@ import (
 )
 
 const (
-	webCacheDir     = "~/.jokod/web"
-	maxFetchSize    = 4000
+	webCacheDir      = "~/.jokod/web"
+	maxFetchSize     = 4000
 	maxSearchResults = 5
-	httpTimeout     = 15 * time.Second
+	httpTimeout      = 15 * time.Second
 )
 
 var (
@@ -50,10 +50,10 @@ type WebSearchResult struct {
 }
 
 type FetchResult struct {
-	URL      string `json:"url"`
-	Content  string `json:"content"`
-	Truncated bool  `json:"truncated"`
-	Remaining int   `json:"remaining,omitempty"`
+	URL       string `json:"url"`
+	Content   string `json:"content"`
+	Truncated bool   `json:"truncated"`
+	Remaining int    `json:"remaining,omitempty"`
 }
 
 func initWebCache() (string, error) {
@@ -116,7 +116,7 @@ func requestHostApproval(host string) (bool, error) {
 func searchWeb(ctx context.Context, query string) ([]WebSearchResult, error) {
 	// DuckDuckGo HTML scrape
 	searchURL := fmt.Sprintf("https://html.duckduckgo.com/html/?q=%s", url.QueryEscape(query))
-	
+
 	req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
 	if err != nil {
 		return nil, err
@@ -354,7 +354,7 @@ func fetchURL(ctx context.Context, rawURL, query string, offset int) (*FetchResu
 
 		// Extract main content as markdown
 		content = htmlToMarkdown(string(body))
-		
+
 		// Cache the raw HTML for future fetches
 		os.WriteFile(cacheFile, body, 0o600)
 	}
@@ -365,8 +365,8 @@ func fetchURL(ctx context.Context, rawURL, query string, offset int) (*FetchResu
 		if len(passages) > 0 {
 			result := strings.Join(passages, "\n\n---\n\n")
 			return &FetchResult{
-				URL:      rawURL,
-				Content:  result,
+				URL:       rawURL,
+				Content:   result,
 				Truncated: false,
 			}, nil
 		}
@@ -452,7 +452,7 @@ func htmlToMarkdown(htmlContent string) string {
 		}
 	}
 	f(doc)
-	
+
 	// Clean up excessive whitespace
 	result := regexp.MustCompile(`\n{3,}`).ReplaceAllString(buf.String(), "\n\n")
 	result = regexp.MustCompile(`[ \t]+`).ReplaceAllString(result, " ")
@@ -500,7 +500,7 @@ func findPassages(content, query string) []string {
 
 	// Take top 3 passages
 	var result []string
-	for i := 0; i < Min(3, len(scored)); i++ {
+	for i := 0; i < min(3, len(scored)); i++ {
 		result = append(result, scored[i].text)
 	}
 	return result

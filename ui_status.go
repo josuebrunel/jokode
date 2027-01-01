@@ -1,0 +1,119 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"charm.land/lipgloss/v2"
+)
+
+func (m *model) waiting() string {
+	switch {
+	case m.pending != nil:
+		return warn.Render("Waiting for your decision: ↑/↓ select · enter confirm")
+	case m.cancel != nil:
+		line := lipgloss.NewStyle().Foreground(blue).Render(spinner[m.frame%len(spinner)]) +
+			text.Render(" "+m.statusText()) +
+			muted.Render(fmt.Sprintf(" (%ds · ↓ ~%s tokens · esc to interrupt)",
+				int(time.Since(m.started).Seconds()), kilo(m.chars/4)))
+		if detail := m.statusDetail(); detail != "" {
+			line += "\n" + muted.Render("$ "+short(detail, max(m.mainW()-2, 10)))
+		}
+		return line
+	case m.notice != "":
+		return muted.Render(m.notice)
+	}
+	return ""
+}
+
+func (m *model) displayModelName() string {
+	if m.modelName != "" {
+		return m.modelName
+	}
+	if m.agent != nil {
+		return m.agent.model
+	}
+	return ""
+}
+
+func formatRunStats(elapsed time.Duration, tokens int) string {
+	secs := elapsed.Seconds()
+	if secs < 0 {
+		secs = 0
+	}
+	rate := 0.0
+	if secs > 0 {
+		rate = float64(tokens) / secs
+	}
+	return fmt.Sprintf("%.1fs · %.1f tok/s", secs, rate)
+}
+
+func (m *model) statusDetail() string {
+	if m.phase != phaseTool || m.toolDetail == "" {
+		return ""
+	}
+	return m.toolDetail
+}
+
+func toolRunningAction(name string) string {
+	switch name {
+	case "bash":
+		return "Running shell…"
+	case "read":
+		return "Reading file…"
+	case "write":
+		return "Writing file…"
+	case "edit":
+		return "Applying edit…"
+	case "search":
+		return "Searching the web…"
+	case "fetch":
+		return "Fetching page…"
+	case "mcp":
+		return "Running tool…"
+	default:
+		return ""
+	}
+}
+
+func (m *model) statusText() string {
+	switch m.phase {
+	case phaseThinking:
+		return "Thinking…"
+	case phaseResponding:
+		return "Generating response…"
+	case phaseTool:
+		if m.toolAction != "" {
+			return m.toolAction
+		}
+		return "Preparing tool call…"
+	default:
+		return "Waiting for " + short(m.displayModelName(), m.mainW()/2) + "…"
+	}
+}
+
+func toolStatusAction(summary string) string {
+	name, _, _ := strings.Cut(strings.TrimSpace(summary), " ")
+	switch name {
+	case "bash":
+		return "Preparing shell command…"
+	case "write":
+		return "Preparing file write…"
+	case "edit":
+		return "Preparing file edit…"
+	case "read":
+		return "Reading file…"
+	case "search":
+		return "Searching the web…"
+	case "fetch":
+		return "Fetching page…"
+	case "mcp":
+		return "Preparing tool call…"
+	default:
+		if name == "" {
+			return "Preparing tool call…"
+		}
+		return "Preparing " + name + "…"
+	}
+}

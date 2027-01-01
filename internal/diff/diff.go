@@ -1,16 +1,16 @@
-package main
+package diff
 
 import (
 	"fmt"
 	"strings"
 	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/formatters"
 	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/alecthomas/chroma/v2/styles"
 	"github.com/aymanbagabas/go-udiff"
-	"charm.land/lipgloss/v2"
 )
 
 // DiffLine represents a single line in a diff
@@ -299,11 +299,11 @@ func HighlightCode(code, filename string) string {
 
 // DiffInfo holds the diff and metadata for display
 type DiffInfo struct {
-	Diff       DiffResult
-	ToolName   string
-	Path       string
-	StartTime  time.Time
-	IsNewFile  bool // For write operations
+	Diff      DiffResult
+	ToolName  string
+	Path      string
+	StartTime time.Time
+	IsNewFile bool // For write operations
 }
 
 // FormatDiffForApproval formats a diff for the approval prompt

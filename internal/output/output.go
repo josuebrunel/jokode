@@ -1,4 +1,4 @@
-package main
+package output
 
 import (
 	"crypto/sha256"
@@ -16,7 +16,7 @@ var (
 	progressRegex = regexp.MustCompile(`\r.*`)
 )
 
-func filterOutput(cmd, output string, exitCode int) (string, string) {
+func FilterOutput(cmd, output string, exitCode int) (string, string) {
 	raw := output
 
 	// Strip ANSI codes
@@ -108,16 +108,9 @@ func keepErrorLines(output string) string {
 	}
 	if len(kept) > 0 && len(kept) < len(lines) {
 		// Append error summary if we filtered
-		return output + "\n\n[errors detected: " + strings.Join(kept[:Min(len(kept), 5)], "; ") + "]"
+		return output + "\n\n[errors detected: " + strings.Join(kept[:min(len(kept), 5)], "; ") + "]"
 	}
 	return output
-}
-
-func Min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 func saveRawOutput(cmd, output string) string {
@@ -130,7 +123,7 @@ func saveRawOutput(cmd, output string) string {
 	return path
 }
 
-func ensureGitignore() {
+func EnsureGitignore() {
 	gitignore := ".gitignore"
 	entry := ".jokod/\n"
 	content, _ := os.ReadFile(gitignore)

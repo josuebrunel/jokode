@@ -275,22 +275,41 @@ go build -o jokod .
 
 ## Architecture
 
+The codebase is split into a thin presentation/composition layer and small
+internal packages with one-way dependencies. UI components never own storage or
+agent rules, and reusable pure logic lives under `internal/`:
+
 ```
 jokode/
-├── main.go         # Agent loop, LLM client, tools, entry point
-├── ui.go           # Bubble Tea TUI, command menu, transcript selection
-├── clipboard.go    # Clipboard copy with OSC 52 fallback
-├── cli.go          # CLI commands/flags: sessions, resume, continue, models, run
-├── picker.go       # Searchable model picker with favorites
-├── catalog.go      # Embedded catalog.json + SQLite catalog sync
-├── catalog.json    # Curated providers and recent models from opencode/models.dev
-├── agents.go       # Project AGENTS.md loading and default fallback
-├── session.go      # SQLite sessions/messages + FTS5
-├── config.go       # config.json secrets/preferences, catalog import, migration
-├── web.go          # Web search & fetch
-├── mcp.go          # Model Context Protocol
-├── diff.go         # Diff rendering (go-udiff + chroma)
-└── filter.go       # Output filtering
+├── main.go              # CLI entry point
+├── llm.go               # LLM message and tool-call types
+├── agent.go             # Agent loop, streaming, steering, pruning, permissions
+├── tools.go             # Tool schemas and execution (files, bash)
+├── runtime.go           # Runtime setup, TUI/headless runners, session save
+├── cli.go               # Arguments, help, sessions/models/sync/permissions output
+├── config.go            # config.json providers/settings/migrations
+├── permissions.go       # Permission repository backed by config.json
+├── session.go           # SQLite sessions/messages + FTS5
+├── catalog.go           # Embedded catalog.json + SQLite catalog sync
+├── catalog.json         # Curated providers and recent models from opencode/models.dev
+├── web.go / mcp.go      # Web tools and Model Context Protocol adapters
+├── clipboard.go         # Bubble Tea clipboard/OSC 52 bridge
+├── picker.go / keyprompt.go
+├── ui_theme.go          # Theme, colors, formatting helpers
+├── ui_model.go          # UI model state, history, transcript blocks, rendering
+├── ui_update.go         # Message/event loop and input handling
+├── ui_commands.go       # Slash commands and session actions
+├── ui_approval.go       # Selectable permission decision prompt
+├── ui_selection.go      # Transcript mouse selection and mode styling
+├── ui_status.go         # Action-specific status line
+├── ui_view.go           # Layout, prompt, sidebar, and top-level view
+└── internal/
+    ├── clipboard/       # System clipboard read/write adapter
+    ├── diff/            # Diff generation and syntax-highlighted rendering
+    ├── output/          # Shell output filtering and truncation
+    ├── permissions/     # Permission rule normalization and precedence
+    ├── project/         # AGENTS.md project notes loading
+    └── reasoning/       # Inline <thought> stream parser
 ```
 
 ## License

@@ -10,37 +10,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-func mergeSegments(segs []contentSegment) []contentSegment {
-	var out []contentSegment
-	for _, seg := range segs {
-		if n := len(out); n > 0 && out[n-1].kind == seg.kind {
-			out[n-1].text += seg.text
-			continue
-		}
-		out = append(out, seg)
-	}
-	return out
-}
-
-func TestThoughtTagParserSplitsAcrossChunks(t *testing.T) {
-	p := &thoughtTagParser{}
-	var segs []contentSegment
-	for _, chunk := range []string{"<tho", "ught>secret", " plan</tho", "ught>Hello", " world"} {
-		segs = append(segs, p.feed(chunk)...)
-	}
-	segs = append(segs, p.flush()...)
-	segs = mergeSegments(segs)
-	if len(segs) != 2 {
-		t.Fatalf("segments = %+v, want thought + visible", segs)
-	}
-	if segs[0].kind != contentThought || segs[0].text != "secret plan" {
-		t.Errorf("thought segment = %+v", segs[0])
-	}
-	if segs[1].kind != contentVisible || segs[1].text != "Hello world" {
-		t.Errorf("visible segment = %+v", segs[1])
-	}
-}
-
 func TestStreamSplitsInlineThoughts(t *testing.T) {
 	server := sseServer(t, strings.Join([]string{
 		`data: {"choices":[{"delta":{"content":"<thought>secret"}}]}`,
