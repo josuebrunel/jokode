@@ -214,10 +214,11 @@ const (
 
 // Events the agent goroutine sends to the UI.
 type (
-	deltaMsg    string
-	toolMsg     string
-	phaseMsg    struct{ phase string }
-	approvalMsg struct {
+	deltaMsg        string
+	thoughtDeltaMsg string
+	toolMsg         string
+	phaseMsg        struct{ phase string }
+	approvalMsg     struct {
 		prompt   string
 		reply    chan bool
 		diffInfo *DiffInfo // Diff information for display
@@ -290,6 +291,26 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 	finished := false
 	var usage usageMsg
 	hasUsage := false
+	parser := &thoughtTagParser{}
+	thoughtOpen := false
+	emitSegments := func(segs []contentSegment) {
+		for _, seg := range segs {
+			if seg.kind == contentThought {
+				if !thoughtOpen {
+					a.send(thoughtMsg{})
+					thoughtOpen = true
+				}
+				if seg.text != "" {
+					a.send(thoughtDeltaMsg(seg.text))
+				}
+				continue
+			}
+			thoughtOpen = false
+			if seg.text != "" {
+				a.send(deltaMsg(seg.text))
+			}
+		}
+	}
 	sc := bufio.NewScanner(res.Body)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for sc.Scan() {
@@ -359,10 +380,11 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 				a.send(thoughtMsg{})
 			}
 			msg.Reasoning += c.Delta.Reasoning
+			a.send(thoughtDeltaMsg(c.Delta.Reasoning))
 		}
 		if c.Delta.Content != "" {
 			msg.Content += c.Delta.Content
-			a.send(deltaMsg(c.Delta.Content))
+			emitSegments(parser.feed(c.Delta.Content))
 		}
 		// Tool calls arrive in fragments, keyed by index.
 		for _, t := range c.Delta.ToolCalls {
@@ -380,6 +402,7 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 			dst.Function.Arguments += t.Function.Arguments
 		}
 	}
+	emitSegments(parser.flush())
 	if err := sc.Err(); err != nil {
 		return msg, err
 	}

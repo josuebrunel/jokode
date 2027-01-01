@@ -62,7 +62,7 @@ go build -o jokod .
 - **Multi-provider**: OpenAI, Anthropic/Claude, Google, DeepSeek, OpenCode, NVIDIA, OpenRouter, Groq, Mistral, and xAI via OpenAI-compatible endpoints
 - **DB-backed model catalog**: Curated providers and recent models are embedded from `catalog.json`, stored in SQLite, and can be refreshed from the public repo with `jokod sync`
 - **CLI workflows**: List sessions, resume or continue sessions, list models, and run prompts headlessly with `--run`/`run` and `--auto`
-- **TUI**: Bubble Tea v2 with a transcript sidebar, dynamic action status (`Waiting for model…`, `Thinking…`, `Preparing shell command…`), token usage, and diff viewer
+- **TUI**: Bubble Tea v2 with a transcript sidebar, collapsed thoughts (including inline `<thought>` blocks), dynamic action status (`Waiting for model…`, `Thinking…`, `Preparing shell command…`), run meta lines with duration and tok/s, token usage, and diff viewer
 - **API key prompt**: Type, bracketed-paste, or `Ctrl+V` an API key, masked while entering
 - **Slim read tool**: Optional offset/limit (default 200 lines), numbered lines, remaining lines note
 - **Helpful edit errors**: Shows line numbers for zero/multiple matches

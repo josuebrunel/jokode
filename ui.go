@@ -87,8 +87,9 @@ func pct(n, of int) int {
 // ---------------------------------------------------------------- model
 
 type block struct {
-	kind string // user, assistant, tool, thought, meta, warn
+	kind string // user, assistant, tool, thought, meta, runmeta, warn
 	text string
+	mode string // optional mode label for runmeta
 }
 
 type selectionPos struct {
@@ -138,6 +139,7 @@ type model struct {
 	phase        string             // current run activity for the status line
 	toolAction   string             // status text for the active tool call
 	modelName    string             // display name of the active model
+	runOutput    int                // output tokens accumulated this run
 	showSessions bool               // showing session list
 	showSearch   bool               // showing search results
 	picker       *modelPicker
@@ -310,7 +312,20 @@ func (m *model) add(kind, s string) {
 	if n := len(m.blocks); kind == "assistant" && n > 0 && m.blocks[n-1].kind == kind {
 		m.blocks[n-1].text += clean(s)
 	} else {
-		m.blocks = append(m.blocks, block{kind, clean(s)})
+		m.blocks = append(m.blocks, block{kind: kind, text: clean(s)})
+	}
+	m.render()
+}
+
+func (m *model) appendThought(s string) {
+	s = clean(s)
+	if s == "" {
+		return
+	}
+	if n := len(m.blocks); n > 0 && m.blocks[n-1].kind == "thought" {
+		m.blocks[n-1].text += s
+	} else {
+		m.blocks = append(m.blocks, block{kind: "thought", text: s})
 	}
 	m.render()
 }
@@ -325,10 +340,18 @@ func (m *model) render() {
 	flush := func() {
 		var parts []string
 		if tools > 0 {
-			parts = append(parts, fmt.Sprintf("%d commands", tools))
+			if tools == 1 {
+				parts = append(parts, "1 command")
+			} else {
+				parts = append(parts, fmt.Sprintf("%d commands", tools))
+			}
 		}
 		if thoughts > 0 {
-			parts = append(parts, fmt.Sprintf("%d thoughts", thoughts))
+			if thoughts == 1 {
+				parts = append(parts, "1 thought")
+			} else {
+				parts = append(parts, fmt.Sprintf("%d thoughts", thoughts))
+			}
 		}
 		if len(parts) > 0 {
 			out = append(out, muted.Render("  + "+strings.Join(parts, ", ")))
@@ -340,7 +363,7 @@ func (m *model) render() {
 		case b.kind == "tool" && !m.expanded:
 			tools++
 			continue
-		case b.kind == "thought":
+		case b.kind == "thought" && !m.expanded:
 			thoughts++
 			continue
 		}
@@ -352,6 +375,15 @@ func (m *model) render() {
 			out = append(out, muted.Render("  $ "+b.text))
 		case "meta":
 			out = append(out, muted.Render("  "+b.text))
+		case "runmeta":
+			accent := green
+			if b.mode == "Plan" {
+				accent = blue
+			}
+			label := lipgloss.NewStyle().Foreground(accent).Render(b.mode)
+			out = append(out, muted.Render("  ")+label+muted.Render(" · "+b.text))
+		case "thought":
+			out = append(out, muted.PaddingLeft(2).Width(m.mainW()).Render(b.text))
 		case "warn":
 			out = append(out, warn.Render("  "+b.text))
 		default:
@@ -408,10 +440,10 @@ func (m *model) submit() tea.Cmd {
 		modeNote = "Plan mode (read-only)"
 	}
 	fullPrompt := fmt.Sprintf("[%s]\n%s", modeNote, prompt)
-	m.add("user", fullPrompt)
+	m.add("user", prompt)
 	m.view.GotoBottom()
 	ctx, cancel := context.WithCancel(context.Background())
-	m.cancel, m.started, m.chars = cancel, time.Now(), 0
+	m.cancel, m.started, m.chars, m.runOutput = cancel, time.Now(), 0, 0
 	m.phase, m.toolAction = phaseWaiting, ""
 	m.run++
 	agent := func() tea.Msg { m.agent.Run(ctx, fullPrompt, planMode); return nil }
@@ -829,8 +861,16 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.phase = phaseThinking
 		m.add("thought", "")
 		return m, nil
+	case thoughtDeltaMsg:
+		m.phase = phaseThinking
+		m.chars += len(msg)
+		m.appendThought(string(msg))
+		return m, nil
 	case usageMsg:
 		m.usage = msg
+		if msg.output > 0 {
+			m.runOutput += msg.output
+		}
 		if msg.prompt != 0 || msg.cached != 0 || msg.output != 0 {
 			m.sessionUsage.prompt += msg.prompt
 			m.sessionUsage.cached += msg.cached
@@ -849,7 +889,18 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.add("warn", "error: "+msg.err.Error())
 		}
-		m.add("meta", fmt.Sprintf("Build · %s · %s", m.agent.model, time.Since(m.started).Round(100*time.Millisecond)))
+		elapsed := time.Duration(0)
+		if !m.started.IsZero() {
+			elapsed = time.Since(m.started)
+		}
+		tokens := m.runOutput
+		if tokens <= 0 {
+			tokens = m.chars / 4
+		}
+		modeLabel, _ := m.modeLabelColor()
+		detail := m.displayModelName() + " · " + formatRunStats(elapsed, tokens)
+		m.blocks = append(m.blocks, block{kind: "runmeta", text: detail, mode: modeLabel})
+		m.render()
 		return m, nil
 	case tea.MouseWheelMsg:
 		m.clearSelection()
@@ -1026,6 +1077,28 @@ func (m *model) waiting() string {
 	return ""
 }
 
+func (m *model) displayModelName() string {
+	if m.modelName != "" {
+		return m.modelName
+	}
+	if m.agent != nil {
+		return m.agent.model
+	}
+	return ""
+}
+
+func formatRunStats(elapsed time.Duration, tokens int) string {
+	secs := elapsed.Seconds()
+	if secs < 0 {
+		secs = 0
+	}
+	rate := 0.0
+	if secs > 0 {
+		rate = float64(tokens) / secs
+	}
+	return fmt.Sprintf("%.1fs · %.1f tok/s", secs, rate)
+}
+
 func (m *model) statusText() string {
 	switch m.phase {
 	case phaseThinking:
@@ -1038,11 +1111,7 @@ func (m *model) statusText() string {
 		}
 		return "Preparing tool call…"
 	default:
-		name := m.modelName
-		if name == "" && m.agent != nil {
-			name = m.agent.model
-		}
-		return "Waiting for " + short(name, m.mainW()/2) + "…"
+		return "Waiting for " + short(m.displayModelName(), m.mainW()/2) + "…"
 	}
 }
 
