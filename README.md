@@ -80,6 +80,7 @@ go build -o jokod .
 - **Slash commands**: `/clear`, `/compact`, `/copy`, `/init`, `/provider`, `/models`, `/variant`, `/exit`, `/quit`, `/sessions`, `/resume`, `/search`
 - **Clipboard**: Drag in the transcript to select and copy text; `/copy` copies the last assistant response
 - **Command autocomplete**: Type `/` to open the command menu; Up/Down navigate, Tab completes, Enter runs or asks for arguments
+- **Prompt history**: Up/Down in the prompt cycles through user messages from the current or resumed session and restores your draft
 - **Sessions & search**: SQLite at `~/.jokod/jokod.db` with FTS5 full-text search; sessions are saved only after at least one user/assistant exchange
 - **Web tools**: Search (DuckDuckGo) and fetch (HTML to Markdown, passage selection, caching, host approval)
 - **Diff rendering**: Side-by-side at 120+ columns, unified below, syntax highlighting via chroma
@@ -91,6 +92,7 @@ go build -o jokod .
 |-----|--------|
 | `Tab` | Toggle Plan/Build mode (when the command menu is closed) |
 | `Up` / `Down` | Move command selection (when the command menu is open) |
+| `Up` / `Down` | Recall previous session prompts (when the command menu is closed) |
 | `Tab` / `Enter` | Complete or run the selected command (when the menu is open) |
 | `Esc` | Dismiss the command menu, selection, or active run |
 | Mouse drag | Select transcript text and copy it to the clipboard on release |

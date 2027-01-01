@@ -156,6 +156,9 @@ type model struct {
 
 	completeIdx       int
 	completeDismissed bool
+	inputHistory      []string
+	historyIdx        int
+	historyDraft      string
 
 	width, height int
 	title, where  string
@@ -217,6 +220,85 @@ func (m *model) refreshModelName() {
 		name = m.agent.model
 	}
 	m.modelName = name
+}
+
+func stripModeNote(content string) string {
+	for _, prefix := range []string{"[Build mode]\n", "[Plan mode (read-only)]\n"} {
+		if strings.HasPrefix(content, prefix) {
+			return strings.TrimPrefix(content, prefix)
+		}
+	}
+	return content
+}
+
+func userPromptsFromMessages(messages []Message) []string {
+	var prompts []string
+	for _, msg := range messages {
+		if msg.Role != "user" {
+			continue
+		}
+		prompt := strings.TrimSpace(stripModeNote(msg.Content))
+		if prompt != "" {
+			prompts = append(prompts, prompt)
+		}
+	}
+	return prompts
+}
+
+func (m *model) resetHistoryNavigation() {
+	m.historyIdx = len(m.inputHistory)
+	m.historyDraft = ""
+}
+
+func (m *model) recordInputHistory(prompt string) {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return
+	}
+	m.inputHistory = append(m.inputHistory, prompt)
+	m.resetHistoryNavigation()
+}
+
+func (m *model) setInputFromHistory(value string) {
+	m.input.SetValue(value)
+	m.input.MoveToEnd()
+	m.completeIdx = 0
+	m.completeDismissed = false
+}
+
+func (m *model) browseHistory(delta int) bool {
+	if len(m.inputHistory) == 0 {
+		return false
+	}
+	if m.historyIdx < 0 || m.historyIdx > len(m.inputHistory) {
+		m.resetHistoryNavigation()
+	}
+	if delta < 0 {
+		if m.historyIdx == len(m.inputHistory) {
+			m.historyDraft = m.input.Value()
+			m.historyIdx = len(m.inputHistory) - 1
+		} else if m.historyIdx > 0 {
+			m.historyIdx--
+		}
+		m.setInputFromHistory(m.inputHistory[m.historyIdx])
+		return true
+	}
+	if delta > 0 {
+		if m.historyIdx >= len(m.inputHistory) {
+			return false
+		}
+		m.historyIdx++
+		if m.historyIdx >= len(m.inputHistory) {
+			m.historyIdx = len(m.inputHistory)
+			draft := m.historyDraft
+			m.historyDraft = ""
+			m.setInputFromHistory(draft)
+		} else {
+			m.setInputFromHistory(m.inputHistory[m.historyIdx])
+		}
+		return true
+	}
+	return false
 }
 
 func (m *model) Init() tea.Cmd { return textarea.Blink }
@@ -546,6 +628,8 @@ func (m *model) submit() tea.Cmd {
 		return m.handleCommand(prompt)
 	}
 
+	m.recordInputHistory(prompt)
+
 	if len(m.blocks) == 0 {
 		m.title = clean(prompt)
 	}
@@ -580,6 +664,8 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 		m.usage = usageMsg{}
 		m.sessionUsage = usageMsg{}
 		m.title = "New session"
+		m.inputHistory = nil
+		m.resetHistoryNavigation()
 		m.add("meta", "History cleared")
 		return nil
 	case "/compact":
@@ -646,6 +732,8 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 		m.usage = usageMsg{}
 		m.sessionUsage = usageMsg{}
 		m.title = "New session"
+		m.inputHistory = nil
+		m.resetHistoryNavigation()
 		m.add("meta", "Session initialized")
 		return nil
 	default:
@@ -752,6 +840,8 @@ func (m *model) applySession(session *Session) {
 	m.sessionUsage.output = session.OutputTokens
 	m.sessionUsage.total = session.PromptTokens + session.OutputTokens
 	m.title = session.Title
+	m.inputHistory = userPromptsFromMessages(session.Messages)
+	m.resetHistoryNavigation()
 	m.showSessions = false
 	m.blocks = []block{}
 }
@@ -1139,6 +1229,18 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.completeIdx = (m.completeIdx + 1) % len(matches)
 			m.render()
 			return m, nil
+		case key == "up":
+			if m.browseHistory(-1) {
+				m.updateViewHeight()
+				m.render()
+				return m, nil
+			}
+		case key == "down":
+			if m.browseHistory(1) {
+				m.updateViewHeight()
+				m.render()
+				return m, nil
+			}
 		case len(matches) > 0 && key == "tab":
 			m.applyCompletion(matches[m.completeIdx], false)
 			return m, nil
@@ -1190,6 +1292,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	oldInput := m.input.Value()
 	m.input, cmd = m.input.Update(msg)
 	if m.input.Value() != oldInput {
+		m.resetHistoryNavigation()
 		hadMenu := len(commandMatches(oldInput)) > 0 && !m.completeDismissed
 		m.completeIdx = 0
 		m.completeDismissed = false
