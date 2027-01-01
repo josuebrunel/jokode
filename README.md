@@ -61,6 +61,7 @@ PROVIDER=deepseek MODEL=deepseek-chat VARIANT=high ./jokod
 - **Plan/Build modes**: Tab to switch; plan mode refuses write/edit, bash stays with approval
 - **Project notes**: Loads `AGENTS.md` at startup (4K cap)
 - **Single JSON config**: All settings, providers, secrets, MCP servers and favorites in `~/.jokod/config.json` (0600)
+- **Model picker**: `/model` or `/models` opens a searchable modal with Favorites pinned on top, provider labels, favorite/unfavorite with `Ctrl+F`, and variant cycling with `Ctrl+V`
 - **Model variants**: Optional reasoning effort/variant saved in config or set with `/variant`
 - **Slash commands**: `/clear`, `/compact`, `/init`, `/provider`, `/models`, `/model`, `/variant`, `/exit`, `/quit`, `/sessions`, `/resume`, `/search`
 - **Command autocomplete**: Type `/` to open the command menu; Up/Down navigate, Tab completes, Enter runs or asks for arguments
@@ -79,12 +80,18 @@ PROVIDER=deepseek MODEL=deepseek-chat VARIANT=high ./jokod
 | `Esc` | Dismiss the command menu |
 | `Ctrl+O` | Toggle tool call details |
 | `PgUp` / `PgDn` | Scroll transcript |
+| `Up` / `Down` | Navigate model picker (when open) |
+| `Enter` | Select highlighted model (when picker is open) |
+| `Ctrl+F` | Favorite/unfavorite highlighted model (when picker is open) |
+| `Ctrl+V` | Cycle variant in the model picker (`low`, `medium`, `high`, default) |
+| `Ctrl+U` | Clear model search (when picker is open) |
+| `Esc` | Close the model picker |
 | `/clear` | Clear history |
 | `/compact` | Prune history now |
 | `/init` | Initialize a new session |
 | `/provider [name]` | List or switch providers |
-| `/models [provider]` | List models for a provider |
-| `/model <name>` | Switch model |
+| `/models [provider]` | Open model picker (optionally filtered by provider) |
+| `/model [name]` | Open model picker, or switch directly to a model name |
 | `/variant <name>` | Set reasoning variant (for example `low`, `medium`, `high`) |
 | `/exit` | Exit the application |
 | `/quit` | Exit the application |
@@ -144,7 +151,8 @@ PROVIDER=deepseek MODEL=deepseek-chat VARIANT=high ./jokod
 - `PROVIDER`, `MODEL`, and `VARIANT` (or `EFFORT`) override the stored active settings.
 - `JOKOD_BASE_URL` (or `OPENAI_BASE_URL` for the openai provider) overrides the base URL.
 - Use `/provider <name>` inside the TUI to switch providers; the choice is saved to `config.json`.
-- Use `/models` to list models for the active provider, `/model <name>` to switch model, and `/variant <name>` to set the reasoning variant.
+- Use `/model` or `/models` to open the model picker. Type to search, `Up`/`Down` to navigate, `Enter` to select (updates provider, model and variant), `Ctrl+F` to favorite/unfavorite, `Ctrl+V` to cycle variant, and `Esc` to close. Favorites are pinned at the top and saved in `config.json`.
+- `/model <name>` switches directly, and `/variant <name>` sets the reasoning variant.
 
 ### Built-in providers
 
@@ -177,6 +185,7 @@ go build -o jokod .
 jokode/
 ├── main.go         # Agent loop, LLM client, tools, entry point
 ├── ui.go           # Bubble Tea TUI, command menu
+├── picker.go       # Searchable model picker with favorites
 ├── session.go      # SQLite sessions/messages + FTS5
 ├── config.go       # config.json providers/models/secrets, migration
 ├── web.go          # Web search & fetch

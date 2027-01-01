@@ -713,6 +713,72 @@ func (s *SessionStore) SetModel(model string) error {
 	return nil
 }
 
+func (s *SessionStore) SelectModel(providerName, model string) error {
+	providerName = strings.ToLower(strings.TrimSpace(providerName))
+	model = strings.TrimSpace(model)
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	p, ok := s.cfg.Providers[providerName]
+	if !ok || p == nil {
+		return fmt.Errorf("unknown provider: %s", providerName)
+	}
+	if !p.Enabled {
+		return fmt.Errorf("provider %s is disabled", providerName)
+	}
+	if model == "" {
+		model = p.DefaultModel
+	}
+	if model == "" {
+		return fmt.Errorf("no model set for provider %s", providerName)
+	}
+	prevProvider, prevModel := s.cfg.Provider, s.cfg.Model
+	s.cfg.Provider, s.cfg.Model = providerName, model
+	if err := saveConfigTo(s.cfgPath, s.cfg); err != nil {
+		s.cfg.Provider, s.cfg.Model = prevProvider, prevModel
+		return err
+	}
+	return nil
+}
+
+func (s *SessionStore) FavoriteModels() []FavoriteModel {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if s.cfg == nil {
+		return nil
+	}
+	return append([]FavoriteModel(nil), s.cfg.Favorites...)
+}
+
+func (s *SessionStore) ToggleFavorite(providerName, model string) (bool, error) {
+	providerName = strings.ToLower(strings.TrimSpace(providerName))
+	model = strings.TrimSpace(model)
+	if providerName == "" || model == "" {
+		return false, fmt.Errorf("favorite requires provider and model")
+	}
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	prev := append([]FavoriteModel(nil), s.cfg.Favorites...)
+	idx := -1
+	for i, fav := range s.cfg.Favorites {
+		if fav.Provider == providerName && fav.Model == model {
+			idx = i
+			break
+		}
+	}
+	favorite := false
+	if idx >= 0 {
+		s.cfg.Favorites = append(s.cfg.Favorites[:idx], s.cfg.Favorites[idx+1:]...)
+	} else {
+		s.cfg.Favorites = append(s.cfg.Favorites, FavoriteModel{Provider: providerName, Model: model})
+		favorite = true
+	}
+	if err := saveConfigTo(s.cfgPath, s.cfg); err != nil {
+		s.cfg.Favorites = prev
+		return false, err
+	}
+	return favorite, nil
+}
+
 func (s *SessionStore) SetVariant(variant string) error {
 	variant = strings.TrimSpace(variant)
 	s.cfgMu.Lock()

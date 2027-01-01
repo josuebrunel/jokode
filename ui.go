@@ -100,8 +100,8 @@ var slashCommands = []commandInfo{
 	{name: "/compact", desc: "Prune history now"},
 	{name: "/init", desc: "Initialize a new session"},
 	{name: "/provider", desc: "List or switch providers"},
-	{name: "/models", desc: "List models for a provider"},
-	{name: "/model", desc: "Switch model", takesArg: true},
+	{name: "/models", desc: "Open model picker"},
+	{name: "/model", desc: "Open model picker or switch model", takesArg: true},
 	{name: "/variant", desc: "Set reasoning variant", takesArg: true},
 	{name: "/sessions", desc: "List saved sessions"},
 	{name: "/resume", desc: "Resume a session", takesArg: true},
@@ -122,6 +122,7 @@ type model struct {
 	planMode     bool               // plan mode: read-only, no write/edit
 	showSessions bool               // showing session list
 	showSearch   bool               // showing search results
+	picker       *modelPicker
 
 	completeIdx       int
 	completeDismissed bool
@@ -399,8 +400,7 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 		return nil
 	case "/model":
 		if len(parts) < 2 {
-			m.add("warn", "Usage: /model <name>")
-			return nil
+			return m.openModelPicker("")
 		}
 		m.agent.model = parts[1]
 		if m.store != nil {
@@ -432,11 +432,11 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 		}
 		return m.switchProvider(strings.ToLower(parts[1]))
 	case "/models":
-		providerName := m.agent.provider
+		providerName := ""
 		if len(parts) > 1 {
 			providerName = strings.ToLower(parts[1])
 		}
-		return m.showModels(providerName)
+		return m.openModelPicker(providerName)
 	case "/sessions":
 		return m.showSessionList()
 	case "/resume":
@@ -700,6 +700,15 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.view, cmd = m.view.Update(msg)
 		return m, cmd
 	case tea.KeyPressMsg:
+		if m.picker != nil && m.picker.open {
+			if msg.String() == "ctrl+c" {
+				if m.cancel != nil {
+					m.cancel()
+				}
+				return m, tea.Quit
+			}
+			return m, m.handlePickerKey(msg.String(), msg.Text)
+		}
 		matches := m.completions()
 		switch key := msg.String(); {
 		case key == "ctrl+c":
@@ -863,9 +872,16 @@ func (m *model) sidebar() string {
 func (m *model) View() tea.View {
 	var screen string
 	if m.width > 0 {
-		parts := []string{m.view.View(), "", m.waiting()}
-		if c := m.completionView(); c != "" {
-			parts = append(parts, "", c)
+		mainView := m.view.View()
+		pickerOpen := m.picker != nil && m.picker.open
+		if pickerOpen {
+			mainView = lipgloss.Place(m.mainW(), max(m.height-9, 1), lipgloss.Center, lipgloss.Center, m.pickerView())
+		}
+		parts := []string{mainView, "", m.waiting()}
+		if !pickerOpen {
+			if c := m.completionView(); c != "" {
+				parts = append(parts, "", c)
+			}
 		}
 		parts = append(parts, "", m.prompt(), m.status())
 		screen = lipgloss.NewStyle().Width(m.width - m.sideW()).PaddingLeft(2).Render(strings.Join(parts, "\n"))
