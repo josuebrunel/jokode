@@ -93,6 +93,7 @@ type block struct {
 	mode     string        // optional mode label for runmeta
 	started  time.Time     // when an open thought block started
 	duration time.Duration // completed thought duration
+	queued   bool          // user prompt waiting to be injected into the active run
 }
 
 type selectionPos struct {
@@ -411,12 +412,31 @@ func (m *model) updateViewHeight() {
 	m.view.SetHeight(h)
 }
 
+func (m *model) queuedStart() int {
+	i := len(m.blocks)
+	for i > 0 && m.blocks[i-1].kind == "user" && m.blocks[i-1].queued {
+		i--
+	}
+	return i
+}
+
+func (m *model) insertBlockAt(idx int, b block) {
+	m.blocks = append(m.blocks, block{})
+	copy(m.blocks[idx+1:], m.blocks[idx:])
+	m.blocks[idx] = b
+}
+
 func (m *model) add(kind, s string) {
-	// Merge consecutive assistant deltas into one block.
-	if n := len(m.blocks); kind == "assistant" && n > 0 && m.blocks[n-1].kind == kind {
-		m.blocks[n-1].text += clean(s)
+	s = clean(s)
+	cut := m.queuedStart()
+	if kind == "assistant" && cut > 0 && m.blocks[cut-1].kind == kind {
+		m.blocks[cut-1].text += s
+	} else if kind == "user" {
+		m.blocks = append(m.blocks, block{kind: kind, text: s})
+	} else if cut < len(m.blocks) {
+		m.insertBlockAt(cut, block{kind: kind, text: s})
 	} else {
-		m.blocks = append(m.blocks, block{kind: kind, text: clean(s)})
+		m.blocks = append(m.blocks, block{kind: kind, text: s})
 	}
 	m.render()
 }
@@ -426,8 +446,11 @@ func (m *model) appendThought(s string) {
 	if s == "" {
 		return
 	}
-	if n := len(m.blocks); n > 0 && m.blocks[n-1].kind == "thought" && !m.blocks[n-1].started.IsZero() {
-		m.blocks[n-1].text += s
+	cut := m.queuedStart()
+	if cut > 0 && m.blocks[cut-1].kind == "thought" && !m.blocks[cut-1].started.IsZero() {
+		m.blocks[cut-1].text += s
+	} else if cut < len(m.blocks) {
+		m.insertBlockAt(cut, block{kind: "thought", text: s, started: time.Now()})
 	} else {
 		m.blocks = append(m.blocks, block{kind: "thought", text: s, started: time.Now()})
 	}
@@ -435,11 +458,11 @@ func (m *model) appendThought(s string) {
 }
 
 func (m *model) finalizeThought() {
-	n := len(m.blocks)
-	if n == 0 {
+	idx := m.queuedStart() - 1
+	if idx < 0 {
 		return
 	}
-	b := &m.blocks[n-1]
+	b := &m.blocks[idx]
 	if b.kind != "thought" || b.started.IsZero() {
 		return
 	}
@@ -487,7 +510,11 @@ func (m *model) render() {
 		flush()
 		switch b.kind {
 		case "user":
-			out = append(out, leftBar("#161616", m.mainW(), blue).Padding(1, 2).Foreground(fg).Render(b.text))
+			accent := blue
+			if b.queued {
+				accent = orange
+			}
+			out = append(out, leftBar("#161616", m.mainW(), accent).Padding(1, 2).Foreground(fg).Render(b.text))
 		case "tool":
 			out = append(out, muted.Render("  $ "+b.text))
 		case "meta":
@@ -624,9 +651,34 @@ func (m *model) tick() tea.Cmd {
 	return tea.Tick(100*time.Millisecond, func(time.Time) tea.Msg { return tickMsg(run) })
 }
 
+func (m *model) modeNote() string {
+	if m.planMode {
+		return "Plan mode (read-only)"
+	}
+	return "Build mode"
+}
+
 func (m *model) submit() tea.Cmd {
 	prompt := strings.TrimSpace(m.input.Value())
-	if prompt == "" || m.cancel != nil {
+	if prompt == "" {
+		return nil
+	}
+	if m.cancel != nil {
+		if strings.HasPrefix(prompt, "/") {
+			return nil
+		}
+		m.input.Reset()
+		m.completeIdx = 0
+		m.completeDismissed = false
+		m.updateViewHeight()
+		m.recordInputHistory(prompt)
+		fullPrompt := fmt.Sprintf("[%s]\n%s", m.modeNote(), prompt)
+		m.blocks = append(m.blocks, block{kind: "user", text: clean(prompt), queued: true})
+		m.view.GotoBottom()
+		m.render()
+		if m.agent != nil {
+			m.agent.Steer(fullPrompt)
+		}
 		return nil
 	}
 	m.input.Reset()
@@ -647,11 +699,7 @@ func (m *model) submit() tea.Cmd {
 
 	// Add mode note to user message
 	planMode := m.planMode
-	modeNote := "Build mode"
-	if planMode {
-		modeNote = "Plan mode (read-only)"
-	}
-	fullPrompt := fmt.Sprintf("[%s]\n%s", modeNote, prompt)
+	fullPrompt := fmt.Sprintf("[%s]\n%s", m.modeNote(), prompt)
 	m.add("user", prompt)
 	m.view.GotoBottom()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1102,6 +1150,21 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.phase = phaseThinking
 		m.chars += len(msg)
 		m.appendThought(string(msg))
+		return m, nil
+	case steerAppliedMsg:
+		applied := 0
+		for i := range m.blocks {
+			if applied >= msg.count {
+				break
+			}
+			if m.blocks[i].kind == "user" && m.blocks[i].queued {
+				m.blocks[i].queued = false
+				applied++
+			}
+		}
+		if applied > 0 {
+			m.render()
+		}
 		return m, nil
 	case usageMsg:
 		m.usage = msg

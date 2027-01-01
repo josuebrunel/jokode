@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -226,9 +227,10 @@ type (
 		tool     string
 		target   string
 	}
-	doneMsg    struct{ err error }
-	thoughtMsg struct{}
-	usageMsg   struct{ total, prompt, cached, output int }
+	doneMsg         struct{ err error }
+	thoughtMsg      struct{}
+	steerAppliedMsg struct{ count int }
+	usageMsg        struct{ total, prompt, cached, output int }
 )
 
 type Agent struct {
@@ -242,6 +244,8 @@ type Agent struct {
 	planMode            bool
 	store               *SessionStore
 	permissionOverrides map[string]string
+	steerMu             sync.Mutex
+	steerQueue          []Message
 	sessionID           string
 	title               string
 
@@ -249,6 +253,35 @@ type Agent struct {
 	sessionPromptTokens int
 	sessionCachedTokens int
 	sessionOutputTokens int
+}
+
+// Steer queues a user message to be added to the conversation at the next
+// safe point while the agent is running.
+func (a *Agent) Steer(prompt string) {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return
+	}
+	a.steerMu.Lock()
+	a.steerQueue = append(a.steerQueue, Message{Role: "user", Content: prompt})
+	a.steerMu.Unlock()
+}
+
+func (a *Agent) takeSteering() []Message {
+	a.steerMu.Lock()
+	defer a.steerMu.Unlock()
+	if len(a.steerQueue) == 0 {
+		return nil
+	}
+	msgs := a.steerQueue
+	a.steerQueue = nil
+	return msgs
+}
+
+func (a *Agent) hasSteering() bool {
+	a.steerMu.Lock()
+	defer a.steerMu.Unlock()
+	return len(a.steerQueue) > 0
 }
 
 func (a *Agent) resetSessionUsage() {
@@ -544,6 +577,10 @@ func (a *Agent) Run(ctx context.Context, prompt string, planMode bool) {
 	a.planMode = planMode
 	a.history = append(a.history, Message{Role: "user", Content: prompt})
 	for range 25 { // hard cap on turns
+		if steered := a.takeSteering(); len(steered) > 0 {
+			a.history = append(a.history, steered...)
+			a.send(steerAppliedMsg{count: len(steered)})
+		}
 		msg, err := a.stream(ctx)
 		if err != nil {
 			a.send(doneMsg{err})
@@ -551,6 +588,9 @@ func (a *Agent) Run(ctx context.Context, prompt string, planMode bool) {
 		}
 		a.history = append(a.history, msg)
 		if len(msg.ToolCalls) == 0 {
+			if a.hasSteering() {
+				continue
+			}
 			a.send(doneMsg{})
 			return
 		}
