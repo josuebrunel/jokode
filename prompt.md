@@ -29,7 +29,7 @@ If this is not a git repository yet, run `git init` and commit the current code 
    - add `.jokod/` to `.gitignore`
 5. **Token accounting.** Show input, cached and output tokens per turn and per session.
 6. **History.** Keep the system prompt and tool definitions byte-stable. At 70% of `CONTEXT`, first stub old tool results in one batch; if still above, summarize older turns. Never separate a tool call from its result.
-7. **Commands:** `/clear`, `/compact`, `/init`, `/provider`, `/models`, `/model <name>`, `/variant <name>`, `/exit`, `/quit`.
+7. **Commands:** `/clear`, `/compact`, `/init`, `/provider`, `/models`, `/variant <name>`, `/exit`, `/quit`.
 8. **Project notes.** Load `AGENTS.md` once at session start, capped at 4,000 characters. If the launch directory has no `AGENTS.md`, fall back to `default_agents_md` from `~/.jokod/config.json` or the built-in harness note.
 9. **Plan and build modes.** `tab` switches between them and the UI shows which is active. In plan mode the harness itself refuses `write` and `edit`. `bash` stays available for searching, always with approval, and the prompt warns that it can still change files. Keep the system prompt and tool list identical in both modes, and tell the model the mode in a short note on the user message.
 10. **Sessions and search.** Store sessions, messages and token usage in SQLite at `~/.jokod/jokod.db` (0600) using `modernc.org/sqlite` (approved dependency), with an FTS5 index over message text. Add `/sessions`, `/resume <id>` and `/search <words>`, which lists short snippets with session ids. Search is a user command and adds nothing to model context. Never write API keys to the sessions database.

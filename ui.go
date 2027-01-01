@@ -101,7 +101,6 @@ var slashCommands = []commandInfo{
 	{name: "/init", desc: "Initialize a new session"},
 	{name: "/provider", desc: "List or switch providers"},
 	{name: "/models", desc: "Open model picker"},
-	{name: "/model", desc: "Open model picker or switch model", takesArg: true},
 	{name: "/variant", desc: "Set reasoning variant", takesArg: true},
 	{name: "/sessions", desc: "List saved sessions"},
 	{name: "/resume", desc: "Resume a session", takesArg: true},
@@ -123,6 +122,7 @@ type model struct {
 	showSessions bool               // showing session list
 	showSearch   bool               // showing search results
 	picker       *modelPicker
+	keyPrompt    *apiKeyPrompt
 
 	completeIdx       int
 	completeDismissed bool
@@ -367,8 +367,9 @@ func (m *model) submit() tea.Cmd {
 	}
 
 	// Add mode note to user message
+	planMode := m.planMode
 	modeNote := "Build mode"
-	if m.planMode {
+	if planMode {
 		modeNote = "Plan mode (read-only)"
 	}
 	fullPrompt := fmt.Sprintf("[%s]\n%s", modeNote, prompt)
@@ -377,7 +378,7 @@ func (m *model) submit() tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel, m.started, m.chars = cancel, time.Now(), 0
 	m.run++
-	agent := func() tea.Msg { m.agent.Run(ctx, fullPrompt, m.planMode); return nil }
+	agent := func() tea.Msg { m.agent.Run(ctx, fullPrompt, planMode); return nil }
 	return tea.Batch(agent, m.tick())
 }
 
@@ -390,6 +391,8 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 	case "/clear":
 		m.blocks = nil
 		m.agent.history = []Message{m.agent.history[0]} // Keep system prompt
+		m.agent.resetSessionUsage()
+		m.usage = usageMsg{}
 		m.sessionUsage = usageMsg{}
 		m.title = "New session"
 		m.add("meta", "History cleared")
@@ -397,19 +400,6 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 	case "/compact":
 		m.agent.pruneHistory()
 		m.add("meta", "History compacted")
-		return nil
-	case "/model":
-		if len(parts) < 2 {
-			return m.openModelPicker("")
-		}
-		m.agent.model = parts[1]
-		if m.store != nil {
-			if err := m.store.SetModel(parts[1]); err != nil {
-				m.add("warn", fmt.Sprintf("Failed to save model: %v", err))
-				return nil
-			}
-		}
-		m.add("meta", fmt.Sprintf("Model changed to %s", parts[1]))
 		return nil
 	case "/variant":
 		if len(parts) < 2 {
@@ -459,6 +449,8 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 	case "/init":
 		m.blocks = nil
 		m.agent.history = []Message{m.agent.history[0]} // Keep system prompt
+		m.agent.resetSessionUsage()
+		m.usage = usageMsg{}
 		m.sessionUsage = usageMsg{}
 		m.title = "New session"
 		m.add("meta", "Session initialized")
@@ -530,37 +522,6 @@ func (m *model) switchProvider(name string) tea.Cmd {
 	return nil
 }
 
-func (m *model) showModels(providerName string) tea.Cmd {
-	if m.store == nil {
-		m.add("warn", "Session store not available")
-		return nil
-	}
-	if providerName == "" {
-		providerName = m.agent.provider
-	}
-	models, err := m.store.ListModels(providerName)
-	if err != nil {
-		m.add("warn", fmt.Sprintf("Failed to list models: %v", err))
-		return nil
-	}
-	if len(models) == 0 {
-		m.add("meta", fmt.Sprintf("No models found for provider %s", providerName))
-		return nil
-	}
-	lines := []string{fmt.Sprintf("Models for %s:", providerName)}
-	for _, model := range models {
-		marker := "  "
-		if providerName == m.agent.provider && model == m.agent.model {
-			marker = "* "
-		}
-		lines = append(lines, marker+model)
-	}
-	lines = append(lines, "\nUse /model <name> to switch")
-	m.blocks = []block{{kind: "meta", text: strings.Join(lines, "\n")}}
-	m.render()
-	return nil
-}
-
 func (m *model) showSessionList() tea.Cmd {
 	if m.store == nil {
 		m.add("warn", "Session store not available")
@@ -603,6 +564,10 @@ func (m *model) resumeSession(id string) tea.Cmd {
 	m.agent.history = session.Messages
 	m.agent.sessionID = session.ID
 	m.agent.title = session.Title
+	m.agent.sessionPromptTokens = session.PromptTokens
+	m.agent.sessionCachedTokens = session.CachedTokens
+	m.agent.sessionOutputTokens = session.OutputTokens
+	m.usage = usageMsg{}
 	m.sessionUsage.prompt = session.PromptTokens
 	m.sessionUsage.cached = session.CachedTokens
 	m.sessionUsage.output = session.OutputTokens
@@ -675,13 +640,12 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case usageMsg:
 		m.usage = msg
-		// Accumulate session totals (only count prompt tokens once per turn)
-		if msg.prompt > 0 {
+		if msg.prompt != 0 || msg.cached != 0 || msg.output != 0 {
 			m.sessionUsage.prompt += msg.prompt
 			m.sessionUsage.cached += msg.cached
+			m.sessionUsage.output += msg.output
+			m.sessionUsage.total = m.sessionUsage.prompt + m.sessionUsage.output
 		}
-		m.sessionUsage.output += msg.output
-		m.sessionUsage.total = m.sessionUsage.prompt + m.sessionUsage.output
 		return m, nil
 	case approvalMsg:
 		m.pending = &msg
@@ -700,6 +664,15 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.view, cmd = m.view.Update(msg)
 		return m, cmd
 	case tea.KeyPressMsg:
+		if m.keyPrompt != nil {
+			if msg.String() == "ctrl+c" {
+				if m.cancel != nil {
+					m.cancel()
+				}
+				return m, tea.Quit
+			}
+			return m, m.handleKeyPromptKey(msg.String(), msg.Text)
+		}
 		if m.picker != nil && m.picker.open {
 			if msg.String() == "ctrl+c" {
 				if m.cancel != nil {
@@ -756,7 +729,17 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.render()
 			}
 			return m, nil
+		case m.pending != nil:
+			if key == "y" || key == "n" {
+				m.pending.reply <- key == "y"
+				m.pending = nil
+				m.render()
+			}
+			return m, nil
 		case key == "tab":
+			if m.cancel != nil {
+				return m, nil
+			}
 			m.planMode = !m.planMode
 			mode := "Build"
 			if m.planMode {
@@ -764,13 +747,6 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.add("meta", fmt.Sprintf("Switched to %s mode", mode))
 			m.render()
-			return m, nil
-		case m.pending != nil:
-			if key == "y" || key == "n" {
-				m.pending.reply <- key == "y"
-				m.pending = nil
-				m.render()
-			}
 			return m, nil
 		case key == "enter":
 			return m, m.submit()
@@ -874,11 +850,15 @@ func (m *model) View() tea.View {
 	if m.width > 0 {
 		mainView := m.view.View()
 		pickerOpen := m.picker != nil && m.picker.open
-		if pickerOpen {
+		keyPromptOpen := m.keyPrompt != nil
+		switch {
+		case keyPromptOpen:
+			mainView = lipgloss.Place(m.mainW(), max(m.height-9, 1), lipgloss.Center, lipgloss.Center, m.keyPromptView())
+		case pickerOpen:
 			mainView = lipgloss.Place(m.mainW(), max(m.height-9, 1), lipgloss.Center, lipgloss.Center, m.pickerView())
 		}
 		parts := []string{mainView, "", m.waiting()}
-		if !pickerOpen {
+		if !pickerOpen && !keyPromptOpen {
 			if c := m.completionView(); c != "" {
 				parts = append(parts, "", c)
 			}

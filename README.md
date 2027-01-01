@@ -62,9 +62,9 @@ go build -o jokod .
 - **Project notes**: Loads `AGENTS.md` at startup (4K cap), falling back to a built-in harness note or `default_agents_md` in `config.json`
 - **Single JSON config**: All settings, providers, secrets, MCP servers and favorites in `~/.jokod/config.json` (0600); env vars are fallbacks
 - **One-off CLI overrides**: `--provider`, `--model`, `--variant`, and `--base-url` for a single run without saving
-- **Model picker**: `/model` or `/models` opens a searchable modal with Favorites pinned on top, provider labels, favorite/unfavorite with `Ctrl+F`, and variant cycling with `Ctrl+V`
+- **Model picker**: `/models` opens a searchable modal with Favorites pinned on top, provider labels, favorite/unfavorite with `Ctrl+F`, and variant cycling with `Ctrl+V`
 - **Model variants**: Optional reasoning effort/variant saved in config or set with `/variant`
-- **Slash commands**: `/clear`, `/compact`, `/init`, `/provider`, `/models`, `/model`, `/variant`, `/exit`, `/quit`, `/sessions`, `/resume`, `/search`
+- **Slash commands**: `/clear`, `/compact`, `/init`, `/provider`, `/models`, `/variant`, `/exit`, `/quit`, `/sessions`, `/resume`, `/search`
 - **Command autocomplete**: Type `/` to open the command menu; Up/Down navigate, Tab completes, Enter runs or asks for arguments
 - **Sessions & search**: SQLite at `~/.jokod/jokod.db` with FTS5 full-text search
 - **Web tools**: Search (DuckDuckGo) and fetch (HTML to Markdown, passage selection, caching, host approval)
@@ -82,17 +82,16 @@ go build -o jokod .
 | `Ctrl+O` | Toggle tool call details |
 | `PgUp` / `PgDn` | Scroll transcript |
 | `Up` / `Down` | Navigate model picker (when open) |
-| `Enter` | Select highlighted model (when picker is open) |
+| `Enter` | Select highlighted model (picker) or save API key (API key prompt) |
 | `Ctrl+F` | Favorite/unfavorite highlighted model (when picker is open) |
 | `Ctrl+V` | Cycle variant in the model picker (`low`, `medium`, `high`, default) |
-| `Ctrl+U` | Clear model search (when picker is open) |
-| `Esc` | Close the model picker |
+| `Ctrl+U` | Clear model search or API key input |
+| `Esc` | Close the model picker or cancel the API key prompt |
 | `/clear` | Clear history |
 | `/compact` | Prune history now |
 | `/init` | Initialize a new session |
 | `/provider [name]` | List or switch providers |
 | `/models [provider]` | Open model picker (optionally filtered by provider) |
-| `/model [name]` | Open model picker, or switch directly to a model name |
 | `/variant <name>` | Set reasoning variant (for example `low`, `medium`, `high`) |
 | `/exit` | Exit the application |
 | `/quit` | Exit the application |
@@ -160,8 +159,9 @@ JOKOD_BASE_URL=https://api.openai.com/v1 VARIANT=high ./jokod
 - Provider, model, variant and base URL come from `config.json` first. `PROVIDER`, `MODEL`, `VARIANT`/`EFFORT`, `JOKOD_BASE_URL`, and `OPENAI_BASE_URL` (for `openai`) are fallbacks only.
 - `--provider`, `--model`, `--variant`, and `--base-url` override config for the current run and are never saved.
 - Use `/provider <name>` inside the TUI to switch providers; the choice is saved to `config.json`.
-- Use `/model` or `/models` to open the model picker. Type to search, `Up`/`Down` to navigate, `Enter` to select (updates provider, model and variant), `Ctrl+F` to favorite/unfavorite, `Ctrl+V` to cycle variant, and `Esc` to close. Favorites are pinned at the top and saved in `config.json`.
-- `/model <name>` switches directly, and `/variant <name>` sets the reasoning variant.
+- Use `/models` to open the model picker. Type to search, `Up`/`Down` to navigate, `Enter` to select (updates provider, model and variant), `Ctrl+F` to favorite/unfavorite, `Ctrl+V` to cycle variant, and `Esc` to close. Favorites are pinned at the top and saved in `config.json`.
+- If the selected provider has no API key, jokod prompts for it and saves it to `providers.<name>.api_key` in `config.json`.
+- `/variant <name>` sets the reasoning variant.
 
 ### Built-in providers
 

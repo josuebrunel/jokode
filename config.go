@@ -796,6 +796,27 @@ func (s *SessionStore) ToggleFavorite(providerName, model string) (bool, error) 
 	return favorite, nil
 }
 
+func (s *SessionStore) SetProviderAPIKey(providerName, key string) error {
+	providerName = strings.ToLower(strings.TrimSpace(providerName))
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return fmt.Errorf("API key cannot be empty")
+	}
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	p, ok := s.cfg.Providers[providerName]
+	if !ok || p == nil {
+		return fmt.Errorf("unknown provider: %s", providerName)
+	}
+	prev := p.APIKey
+	p.APIKey = key
+	if err := saveConfigTo(s.cfgPath, s.cfg); err != nil {
+		p.APIKey = prev
+		return err
+	}
+	return nil
+}
+
 func (s *SessionStore) SetVariant(variant string) error {
 	variant = strings.TrimSpace(variant)
 	s.cfgMu.Lock()
@@ -888,7 +909,7 @@ func (s *SessionStore) ResolveConfigWithOverrides(overrides RuntimeOverrides) (*
 		model = strings.TrimSpace(os.Getenv("MODEL"))
 	}
 	if model == "" {
-		return nil, fmt.Errorf("no model set for provider %s: set model in ~/.jokod/config.json, use --model, or /model", p.Name)
+		return nil, fmt.Errorf("no model set for provider %s: set model in ~/.jokod/config.json, use --model, or /models", p.Name)
 	}
 	key := resolveAPIKey(p)
 	if key == "" {

@@ -303,18 +303,23 @@ func (m *model) selectPickerModel() {
 		m.picker = nil
 		return
 	}
+	prov, err := m.store.GetProvider(c.Provider)
+	if err != nil {
+		p.err = err.Error()
+		return
+	}
+	if resolveAPIKey(prov) == "" {
+		m.picker = nil
+		m.completeDismissed = true
+		m.keyPrompt = &apiKeyPrompt{choice: c, variant: p.variant}
+		return
+	}
 	if err := applyModelChoice(m.store, m.agent, c, p.variant); err != nil {
 		p.err = err.Error()
 		return
 	}
 	m.picker = nil
 	m.completeDismissed = false
-	prov, _ := m.store.GetProvider(c.Provider)
-	if prov != nil && resolveAPIKey(prov) == "" {
-		m.add("warn", fmt.Sprintf("Switched to %s / %s, but providers.%s.api_key is not set in %s (or %s)",
-			c.ProviderLabel, c.Model, c.Provider, m.store.ConfigPath(), prov.APIKeyEnv))
-		return
-	}
 	meta := fmt.Sprintf("Model changed to %s (%s)", c.Model, c.ProviderLabel)
 	if p.variant != "" {
 		meta += fmt.Sprintf(" · %s", p.variant)

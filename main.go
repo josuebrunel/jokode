@@ -237,9 +237,12 @@ type Agent struct {
 	sessionPromptTokens int
 	sessionCachedTokens int
 	sessionOutputTokens int
-	turnPromptTokens    int
-	turnCachedTokens    int
-	turnOutputTokens    int
+}
+
+func (a *Agent) resetSessionUsage() {
+	a.sessionPromptTokens = 0
+	a.sessionCachedTokens = 0
+	a.sessionOutputTokens = 0
 }
 
 // stream does one model turn, forwarding text deltas as they arrive.
@@ -275,6 +278,8 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 	}
 
 	finished := false
+	var usage usageMsg
+	hasUsage := false
 	sc := bufio.NewScanner(res.Body)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for sc.Scan() {
@@ -290,9 +295,11 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 		var chunk struct {
 			Error *struct{ Message string } `json:"error"`
 			Usage *struct {
-				Total   int `json:"total_tokens"`
-				Prompt  int `json:"prompt_tokens"`
-				Details struct {
+				Total      int `json:"total_tokens"`
+				Prompt     int `json:"prompt_tokens"`
+				Completion int `json:"completion_tokens"`
+				CacheHit   int `json:"prompt_cache_hit_tokens"`
+				Details    struct {
 					Cached int `json:"cached_tokens"`
 				} `json:"prompt_tokens_details"`
 			} `json:"usage"`
@@ -315,14 +322,20 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 			return msg, errors.New(chunk.Error.Message)
 		}
 		if u := chunk.Usage; u != nil {
-			outputTokens := u.Total - u.Prompt
-			a.turnPromptTokens = u.Prompt
-			a.turnCachedTokens = u.Details.Cached
-			a.turnOutputTokens = outputTokens
-			a.sessionPromptTokens += u.Prompt
-			a.sessionCachedTokens += u.Details.Cached
-			a.sessionOutputTokens += outputTokens
-			a.send(usageMsg{u.Total, u.Prompt, u.Details.Cached, outputTokens})
+			outputTokens := u.Completion
+			if outputTokens == 0 && u.Total > u.Prompt {
+				outputTokens = u.Total - u.Prompt
+			}
+			cachedTokens := u.Details.Cached
+			if cachedTokens == 0 {
+				cachedTokens = u.CacheHit
+			}
+			totalTokens := u.Total
+			if totalTokens == 0 {
+				totalTokens = u.Prompt + outputTokens
+			}
+			usage = usageMsg{total: totalTokens, prompt: u.Prompt, cached: cachedTokens, output: outputTokens}
+			hasUsage = true
 		}
 		if len(chunk.Choices) == 0 {
 			continue
@@ -363,6 +376,15 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 	if !finished {
 		return msg, errors.New("stream ended early")
 	}
+	if hasUsage {
+		a.sessionPromptTokens += usage.prompt
+		a.sessionCachedTokens += usage.cached
+		a.sessionOutputTokens += usage.output
+		msg.PromptTokens = usage.prompt
+		msg.CachedTokens = usage.cached
+		msg.OutputTokens = usage.output
+		a.send(usage)
+	}
 	return msg, nil
 }
 
@@ -379,6 +401,10 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 	}
 	summary := name + " " + args.Path + args.Command
 	a.send(toolMsg(summary))
+
+	if a.planMode && (name == "write" || name == "edit") {
+		return fmt.Sprintf("error: %s not allowed in plan mode", name)
+	}
 
 	// Tools that need approval (modify files)
 	needsApproval := name == "write" || name == "edit" || name == "bash"
@@ -416,7 +442,11 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 			}
 			detail = FormatDiffForApproval(*diffInfo, 80)
 		case "bash":
-			detail = summary + "\n[Warning: bash can modify files outside the project]"
+			warning := "[Warning: bash can modify files outside the project]"
+			if a.planMode {
+				warning = "[Plan mode: bash is allowed with approval but can still modify files]"
+			}
+			detail = summary + "\n" + warning
 		}
 		reply := make(chan bool, 1)
 		a.send(approvalMsg{prompt: detail, reply: reply, diffInfo: diffInfo})
@@ -442,22 +472,10 @@ func (a *Agent) Run(ctx context.Context, prompt string, planMode bool) {
 	a.planMode = planMode
 	a.history = append(a.history, Message{Role: "user", Content: prompt})
 	for range 25 { // hard cap on turns
-		a.turnPromptTokens = 0
-		a.turnCachedTokens = 0
-		a.turnOutputTokens = 0
 		msg, err := a.stream(ctx)
 		if err != nil {
 			a.send(doneMsg{err})
 			return
-		}
-		// Send turn-level token summary
-		if a.turnPromptTokens > 0 || a.turnOutputTokens > 0 {
-			a.send(usageMsg{
-				total:  a.turnPromptTokens + a.turnOutputTokens,
-				prompt: a.turnPromptTokens,
-				cached: a.turnCachedTokens,
-				output: a.turnOutputTokens,
-			})
 		}
 		a.history = append(a.history, msg)
 		if len(msg.ToolCalls) == 0 {
@@ -641,7 +659,7 @@ func run(overrides RuntimeOverrides) error {
 		session := &Session{
 			ID:           sessionID,
 			Title:        agent.title,
-			Model:        cfg.Model,
+			Model:        agent.model,
 			CreatedAt:    time.Now().Unix(),
 			Messages:     agent.history,
 			PromptTokens: agent.sessionPromptTokens,

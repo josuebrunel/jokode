@@ -7,11 +7,11 @@ func TestCommandMatches(t *testing.T) {
 		input string
 		want  []string
 	}{
-		{"/", []string{"/clear", "/compact", "/init", "/provider", "/models", "/model", "/variant", "/sessions", "/resume", "/search", "/exit", "/quit"}},
-		{"/mo", []string{"/models", "/model"}},
-		{"/MOD", []string{"/models", "/model"}},
+		{"/", []string{"/clear", "/compact", "/init", "/provider", "/models", "/variant", "/sessions", "/resume", "/search", "/exit", "/quit"}},
+		{"/mo", []string{"/models"}},
+		{"/MOD", []string{"/models"}},
 		{"/zzz", nil},
-		{"/model ", nil},
+		{"/models ", nil},
 		{"hello", nil},
 	}
 	for _, tc := range cases {
