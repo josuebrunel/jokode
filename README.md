@@ -52,6 +52,7 @@ PROVIDER=deepseek MODEL=deepseek-chat go run github.com/josuebrunel/jokod
 - **Project notes**: Loads AGENTS.md at startup (4K cap)
 - **Multi-provider**: OpenAI, Claude, Google, Deepseek, OpenCode, Nvidia (all OpenAI-compatible)
 - **Slash commands**: `/clear`, `/compact`, `/init`, `/provider <name>`, `/models`, `/model <name>`, `/exit`, `/quit`, `/sessions`, `/resume <id>`, `/search <words>`
+- **Command autocomplete**: type `/` to open the command menu; Up/Down navigate, Tab completes, Enter runs or asks for arguments
 - **Sessions & search**: SQLite at `~/.jokod/jokod.db` with FTS5 full-text search
 - **Web tools**: Search (DuckDuckGo) and fetch (HTML→Markdown, passage selection, caching, host approval)
 - **Diff rendering**: Side-by-side at ≥120 cols, unified below, syntax highlighting via chroma

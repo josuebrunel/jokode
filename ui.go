@@ -89,6 +89,26 @@ type block struct {
 
 type tickMsg int // carries the run number, so old tickers die
 
+type commandInfo struct {
+	name     string
+	desc     string
+	takesArg bool
+}
+
+var slashCommands = []commandInfo{
+	{name: "/clear", desc: "Clear history"},
+	{name: "/compact", desc: "Prune history now"},
+	{name: "/init", desc: "Initialize a new session"},
+	{name: "/provider", desc: "List or switch providers"},
+	{name: "/models", desc: "List models for a provider"},
+	{name: "/model", desc: "Switch model", takesArg: true},
+	{name: "/sessions", desc: "List saved sessions"},
+	{name: "/resume", desc: "Resume a session", takesArg: true},
+	{name: "/search", desc: "Search message history", takesArg: true},
+	{name: "/exit", desc: "Exit the application"},
+	{name: "/quit", desc: "Exit the application"},
+}
+
 type model struct {
 	agent        *Agent
 	store        *SessionStore
@@ -101,6 +121,9 @@ type model struct {
 	planMode     bool               // plan mode: read-only, no write/edit
 	showSessions bool               // showing session list
 	showSearch   bool               // showing search results
+
+	completeIdx       int
+	completeDismissed bool
 
 	width, height int
 	title, where  string
@@ -162,6 +185,89 @@ func (m *model) sideW() int {
 
 // mainW is the chat column, minus a two cell margin on each side.
 func (m *model) mainW() int { return max(m.width-m.sideW()-4, 20) }
+
+func commandMatches(input string) []commandInfo {
+	v := strings.ToLower(input)
+	if !strings.HasPrefix(v, "/") || strings.ContainsAny(v, " \t\n") {
+		return nil
+	}
+	var matches []commandInfo
+	for _, c := range slashCommands {
+		if strings.HasPrefix(c.name, v) {
+			matches = append(matches, c)
+		}
+	}
+	return matches
+}
+
+func (m *model) completions() []commandInfo {
+	if m.completeDismissed {
+		return nil
+	}
+	matches := commandMatches(m.input.Value())
+	if len(matches) == 0 {
+		return nil
+	}
+	if m.completeIdx >= len(matches) {
+		m.completeIdx = len(matches) - 1
+	}
+	if m.completeIdx < 0 {
+		m.completeIdx = 0
+	}
+	return matches
+}
+
+func (m *model) applyCompletion(c commandInfo, keepMenu bool) {
+	val := c.name
+	if c.takesArg {
+		val += " "
+	}
+	m.input.SetValue(val)
+	m.input.MoveToEnd()
+	m.completeIdx = 0
+	m.completeDismissed = !keepMenu
+	m.render()
+}
+
+func (m *model) completionView() string {
+	matches := m.completions()
+	if len(matches) == 0 {
+		return ""
+	}
+	idx := m.completeIdx
+	if idx < 0 || idx >= len(matches) {
+		idx = 0
+	}
+	nameW := 10
+	for _, c := range matches {
+		if len(c.name) > nameW {
+			nameW = len(c.name)
+		}
+	}
+	selected := lipgloss.NewStyle().
+		Background(lipgloss.Color("#2b4a7a")).
+		Foreground(fg).
+		Bold(true).
+		Width(m.mainW())
+	lines := make([]string, 0, len(matches))
+	for i, c := range matches {
+		name := fmt.Sprintf("%-*s", nameW, c.name)
+		if i == idx {
+			lines = append(lines, selected.Render(" "+name+"  "+c.desc))
+		} else {
+			lines = append(lines, text.Render(" "+name)+muted.Render("  "+c.desc))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (m *model) updateViewHeight() {
+	h := max(m.height-9, 1)
+	if n := len(m.completions()); n > 0 {
+		h = max(m.height-9-n, 1)
+	}
+	m.view.SetHeight(h)
+}
 
 func (m *model) add(kind, s string) {
 	// Merge consecutive assistant deltas into one block.
@@ -225,6 +331,7 @@ func (m *model) render() {
 		out = append(out, warn.Render("  Allow this? [y/n]"),
 			text.PaddingLeft(2).Width(m.mainW()).Render(clean(prompt)))
 	}
+	m.updateViewHeight()
 	m.view.SetContent(strings.Join(out, "\n\n"))
 	if follow {
 		m.view.GotoBottom()
@@ -244,6 +351,9 @@ func (m *model) submit() tea.Cmd {
 		return nil
 	}
 	m.input.Reset()
+	m.completeIdx = 0
+	m.completeDismissed = false
+	m.updateViewHeight()
 
 	// Handle slash commands
 	if strings.HasPrefix(prompt, "/") {
@@ -569,12 +679,34 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.view, cmd = m.view.Update(msg)
 		return m, cmd
 	case tea.KeyPressMsg:
+		matches := m.completions()
 		switch key := msg.String(); {
 		case key == "ctrl+c":
 			if m.cancel != nil {
 				m.cancel()
 			}
 			return m, tea.Quit
+		case len(matches) > 0 && key == "up":
+			m.completeIdx = (m.completeIdx - 1 + len(matches)) % len(matches)
+			m.render()
+			return m, nil
+		case len(matches) > 0 && key == "down":
+			m.completeIdx = (m.completeIdx + 1) % len(matches)
+			m.render()
+			return m, nil
+		case len(matches) > 0 && key == "tab":
+			m.applyCompletion(matches[m.completeIdx], false)
+			return m, nil
+		case len(matches) > 0 && key == "enter":
+			c := matches[m.completeIdx]
+			if c.takesArg {
+				m.applyCompletion(c, false)
+				return m, nil
+			}
+			m.input.SetValue(c.name)
+			m.input.MoveToEnd()
+			m.completeIdx, m.completeDismissed = 0, false
+			return m, m.submit()
 		case key == "pgup" || key == "pgdown":
 			m.view, cmd = m.view.Update(msg)
 			return m, cmd
@@ -583,6 +715,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.render()
 			return m, nil
 		case key == "esc":
+			if len(matches) > 0 {
+				m.completeDismissed = true
+				m.updateViewHeight()
+				return m, nil
+			}
 			if m.cancel != nil {
 				m.cancel()
 				m.pending = nil
@@ -609,7 +746,17 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.submit()
 		}
 	}
+	oldInput := m.input.Value()
 	m.input, cmd = m.input.Update(msg)
+	if m.input.Value() != oldInput {
+		hadMenu := len(commandMatches(oldInput)) > 0 && !m.completeDismissed
+		m.completeIdx = 0
+		m.completeDismissed = false
+		m.updateViewHeight()
+		if hadMenu != (len(m.completions()) > 0) {
+			m.render()
+		}
+	}
 	return m, cmd
 }
 
@@ -695,9 +842,12 @@ func (m *model) sidebar() string {
 func (m *model) View() tea.View {
 	var screen string
 	if m.width > 0 {
-		screen = lipgloss.NewStyle().Width(m.width - m.sideW()).PaddingLeft(2).Render(strings.Join([]string{
-			m.view.View(), "", m.waiting(), "", m.prompt(), m.status(),
-		}, "\n"))
+		parts := []string{m.view.View(), "", m.waiting()}
+		if c := m.completionView(); c != "" {
+			parts = append(parts, "", c)
+		}
+		parts = append(parts, "", m.prompt(), m.status())
+		screen = lipgloss.NewStyle().Width(m.width - m.sideW()).PaddingLeft(2).Render(strings.Join(parts, "\n"))
 		if m.sideW() > 0 {
 			screen = lipgloss.JoinHorizontal(lipgloss.Top, screen, m.sidebar())
 		}
