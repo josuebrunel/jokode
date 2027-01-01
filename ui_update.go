@@ -6,7 +6,23 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
+
+func (m *model) collapsedSummaryAt(y int) bool {
+	if m.expanded || y < 0 {
+		return false
+	}
+	rows := strings.Split(ansi.Strip(m.view.View()), "\n")
+	if y >= len(rows) {
+		return false
+	}
+	line := strings.TrimLeft(rows[y], " ")
+	if !strings.HasPrefix(line, "+ ") {
+		return false
+	}
+	return strings.Contains(line, "thought") || strings.Contains(line, "command")
+}
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
@@ -133,6 +149,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.notice = ""
 		if msg.Button == tea.MouseLeft && m.pointInViewport(msg.X, msg.Y) {
+			if m.collapsedSummaryAt(msg.Y) {
+				m.expanded = !m.expanded
+				m.render()
+				return m, nil
+			}
 			pos := m.clampViewportPoint(msg.X, msg.Y)
 			m.sel = textSelection{active: true, dragging: true, anchor: pos, cursor: pos}
 		} else {

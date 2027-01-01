@@ -98,7 +98,7 @@ go build -o jokod .
 | `Tab` / `Enter` | Complete or run the selected command (when the menu is open) |
 | `Esc` | Dismiss the command menu, selection, or active run |
 | Mouse drag | Select transcript text and copy it to the clipboard on release |
-| `Ctrl+O` | Toggle tool call details |
+| `Ctrl+O` / click `+` | Toggle tool call and thought details |
 | `PgUp` / `PgDn` | Scroll transcript |
 | `Up` / `Down` | Navigate model picker (when open) |
 | `Enter` | Select highlighted model (picker) or save API key (API key prompt) |
