@@ -69,7 +69,7 @@ go build -o jokod .
 - **Output filter**: Strips ANSI, collapses repeats, caps at 8K (head+tail), special handling for `go test`
 - **Token accounting**: Input/cached/output tokens per turn and per session
 - **History pruning**: At 70% context, stubs old tool results then summarizes older turns
-- **Plan/Build modes**: Tab to switch; Build is green, Plan is blue, and plan mode refuses write/edit while bash stays with approval
+- **Plan/Build modes**: Tab to switch; Build is red, Plan is blue, and plan mode refuses write/edit while bash stays with approval
 - **Permission choices**: Tool approvals show selectable options (`Allow once`, `Always allow`, `Deny`) with arrow/Enter selection or `y`/`a`/`n` shortcuts; `Always allow` saves an exact tool/target rule
 - **CLI permissions**: One-off `--allow`/`--deny` flags, persisted rules via `jokod permissions`, and numbered approval choices during headless `run`
 - **Project notes**: Loads `AGENTS.md` at startup (4K cap), falling back to a built-in harness note or `default_agents_md` in `config.json`

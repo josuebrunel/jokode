@@ -27,6 +27,7 @@ var (
 	dim      = lipgloss.Color("#808080")
 	blue     = lipgloss.Color("#7aa2f7")
 	green    = lipgloss.Color("#9ece6a")
+	red      = lipgloss.Color("#f7768e")
 	orange   = lipgloss.Color("#ffaa44")
 	selectBg = lipgloss.Color("#2b4a7a")
 
@@ -399,7 +400,7 @@ func (m *model) render() {
 		case "meta":
 			out = append(out, muted.Render("  "+b.text))
 		case "runmeta":
-			accent := green
+			accent := red
 			if b.mode == "Plan" {
 				accent = blue
 			}
@@ -938,7 +939,7 @@ func (m *model) modeLabelColor() (string, color.Color) {
 	if m.planMode {
 		return "Plan", blue
 	}
-	return "Build", green
+	return "Build", red
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {

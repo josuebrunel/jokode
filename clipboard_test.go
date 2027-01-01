@@ -32,8 +32,8 @@ func runClipboardStub(t *testing.T) *string {
 func TestPromptModeColors(t *testing.T) {
 	m := newUITestModel(120, 35)
 	label, col := m.modeLabelColor()
-	if label != "Build" || col != green {
-		t.Fatalf("build mode = %q %v, want Build green", label, col)
+	if label != "Build" || col != red {
+		t.Fatalf("build mode = %q %v, want Build red", label, col)
 	}
 	if !strings.Contains(m.prompt(), "Build") {
 		t.Errorf("build prompt missing Build label")
