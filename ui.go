@@ -187,6 +187,10 @@ func newModel(a *Agent) *model {
 	ta.Placeholder = "Ask anything..."
 	ta.ShowLineNumbers = false
 	ta.CharLimit = 0
+	ta.DynamicHeight = true
+	ta.MinHeight = 2
+	ta.MaxHeight = 12
+	ta.MaxContentHeight = 10000
 	ta.SetHeight(2)
 	ta.KeyMap.InsertNewline.SetKeys("ctrl+j")
 
@@ -388,10 +392,17 @@ func (m *model) completionView() string {
 	return strings.Join(lines, "\n")
 }
 
+func (m *model) maxPromptHeight() int {
+	return max(m.height-12, 4)
+}
+
 func (m *model) updateViewHeight() {
 	extra := 0
 	if m.statusDetail() != "" {
 		extra = 1
+	}
+	if promptExtra := m.input.Height() - 2; promptExtra > 0 {
+		extra += promptExtra
 	}
 	h := max(m.height-9-extra, 1)
 	if n := len(m.completions()); n > 0 {
@@ -1037,6 +1048,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		m.input.MaxHeight = m.maxPromptHeight()
 		m.input.SetWidth(m.mainW() - 5) // bar plus padding
 		m.view.SetWidth(m.mainW())
 		m.view.SetHeight(max(msg.Height-9, 1))
@@ -1290,6 +1302,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	oldInput := m.input.Value()
+	oldHeight := m.input.Height()
 	m.input, cmd = m.input.Update(msg)
 	if m.input.Value() != oldInput {
 		m.resetHistoryNavigation()
@@ -1300,6 +1313,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if hadMenu != (len(m.completions()) > 0) {
 			m.render()
 		}
+	}
+	if m.input.Height() != oldHeight {
+		m.updateViewHeight()
+		m.render()
 	}
 	return m, cmd
 }
