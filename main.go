@@ -611,7 +611,7 @@ func run(overrides RuntimeOverrides) error {
 		limit = 128_000
 	}
 
-	agentsMD := loadAgentsMD(root)
+	agentsMD := loadAgentsMD(root, store.DefaultAgentsMD())
 	systemPrompt := "You are a concise coding agent. Read files before editing them. Use the tools to do the work."
 	if agentsMD != "" {
 		systemPrompt += "\n\nProject notes (AGENTS.md):\n" + agentsMD
@@ -693,19 +693,6 @@ func runInit() error {
 	fmt.Println()
 	fmt.Printf("Set providers.<name>.api_key in %s (or the matching env var) and run: jokod\n", cfgPath)
 	return nil
-}
-
-func loadAgentsMD(root *os.Root) string {
-	const maxLen = 4000
-	b, err := root.ReadFile("AGENTS.md")
-	if err != nil {
-		return ""
-	}
-	content := string(b)
-	if len(content) > maxLen {
-		content = content[:maxLen] + "\n[truncated]"
-	}
-	return content
 }
 
 type cliOptions struct {

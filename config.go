@@ -37,6 +37,7 @@ type Config struct {
 	Providers       map[string]*Provider       `json:"providers"`
 	MCPServers      map[string]MCPServerConfig `json:"mcp_servers"`
 	Favorites       []FavoriteModel            `json:"favorites"`
+	DefaultAgentsMD string                     `json:"default_agents_md"`
 }
 
 type RuntimeConfig struct {
@@ -608,6 +609,15 @@ func fileExists(path string) bool {
 
 func (s *SessionStore) ConfigPath() string {
 	return s.cfgPath
+}
+
+func (s *SessionStore) DefaultAgentsMD() string {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if s.cfg == nil {
+		return ""
+	}
+	return s.cfg.DefaultAgentsMD
 }
 
 func (s *SessionStore) GetProvider(name string) (*Provider, error) {

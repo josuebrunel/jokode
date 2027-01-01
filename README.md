@@ -59,7 +59,7 @@ go build -o jokod .
 - **Token accounting**: Input/cached/output tokens per turn and per session
 - **History pruning**: At 70% context, stubs old tool results then summarizes older turns
 - **Plan/Build modes**: Tab to switch; plan mode refuses write/edit, bash stays with approval
-- **Project notes**: Loads `AGENTS.md` at startup (4K cap)
+- **Project notes**: Loads `AGENTS.md` at startup (4K cap), falling back to a built-in harness note or `default_agents_md` in `config.json`
 - **Single JSON config**: All settings, providers, secrets, MCP servers and favorites in `~/.jokod/config.json` (0600); env vars are fallbacks
 - **One-off CLI overrides**: `--provider`, `--model`, `--variant`, and `--base-url` for a single run without saving
 - **Model picker**: `/model` or `/models` opens a searchable modal with Favorites pinned on top, provider labels, favorite/unfavorite with `Ctrl+F`, and variant cycling with `Ctrl+V`
@@ -134,11 +134,14 @@ All configuration lives in `~/.jokod/config.json` with `0600` permissions: activ
   },
   "favorites": [
     {"provider": "openai", "model": "gpt-4o"}
-  ]
+  ],
+  "default_agents_md": ""
 }
 ```
 
 Default providers (`openai`, `claude`, `google`, `deepseek`, `opencode`, `nvidia`) are seeded automatically if missing, including their base URL, API key env name, default model, and model list.
+
+Project notes are loaded from `AGENTS.md` in the directory where you launch `jokod`, capped at 4,000 characters. When no `AGENTS.md` exists, jokod uses a built-in harness note explaining tools, approvals, and plan/build modes. Set `default_agents_md` in `config.json` to replace that fallback with your own global instructions.
 
 ### API keys, env fallbacks and CLI overrides
 
@@ -192,6 +195,7 @@ jokode/
 ├── main.go         # Agent loop, LLM client, tools, entry point
 ├── ui.go           # Bubble Tea TUI, command menu
 ├── picker.go       # Searchable model picker with favorites
+├── agents.go       # Project AGENTS.md loading and default fallback
 ├── session.go      # SQLite sessions/messages + FTS5
 ├── config.go       # config.json providers/models/secrets, migration
 ├── web.go          # Web search & fetch
