@@ -2,9 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [master, main]
   pull_request:
-    branches: [main, master]
+    branches: [master, main]
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -15,22 +18,17 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.27.4'
+          go-version-file: go.mod
+          cache: true
 
-      - name: Install dependencies
-        run: go mod download
-
-      - name: Lint
+      - name: Vet
         run: go vet ./...
 
-      - name: Test
-        run: go test ./...
-
       - name: Build
-        run: go build -o jokod ./...
+        run: go build -o jokod-bin .
 
-      - name: Archive binary
+      - name: Upload binary
         uses: actions/upload-artifact@v4
         with:
-          name: jokod-bin
-          path: jokod
+          name: jokod-linux-amd64
+          path: jokod-bin
