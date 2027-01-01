@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -15,7 +16,11 @@ import (
 const sessionDBPath = "~/.jokod/jokod.db"
 
 type SessionStore struct {
-	db *sql.DB
+	db            *sql.DB
+	cfg           *Config
+	cfgPath       string
+	cfgMu         sync.Mutex
+	configCreated bool
 }
 
 func NewSessionStore() (*SessionStore, error) {
@@ -37,11 +42,13 @@ func NewSessionStore() (*SessionStore, error) {
 		db.Close()
 		return nil, err
 	}
-	if err := initConfigSchema(db); err != nil {
+	cfg, created, err := loadConfig(db)
+	if err != nil {
 		db.Close()
 		return nil, err
 	}
-	if err := migrateLegacyMCPConfig(db); err != nil {
+	cfgPath, err := configFilePath()
+	if err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -49,7 +56,12 @@ func NewSessionStore() (*SessionStore, error) {
 	// Set file permissions to 0600
 	os.Chmod(dbPath, 0o600)
 
-	return &SessionStore{db: db}, nil
+	return &SessionStore{
+		db:            db,
+		cfg:           cfg,
+		cfgPath:       cfgPath,
+		configCreated: created,
+	}, nil
 }
 
 func initSchema(db *sql.DB) error {

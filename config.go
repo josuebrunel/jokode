@@ -6,18 +6,37 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
 const defaultProviderName = "openai"
 
 type Provider struct {
-	Name         string
-	BaseURL      string
-	APIKeyEnv    string
-	Protocol     string
-	DefaultModel string
-	Enabled      bool
+	Name         string   `json:"-"`
+	BaseURL      string   `json:"base_url"`
+	APIKeyEnv    string   `json:"api_key_env"`
+	APIKey       string   `json:"api_key"`
+	Protocol     string   `json:"protocol"`
+	DefaultModel string   `json:"default_model"`
+	Models       []string `json:"models"`
+	Enabled      bool     `json:"enabled"`
+}
+
+type FavoriteModel struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+}
+
+type Config struct {
+	Provider        string                     `json:"provider"`
+	Model           string                     `json:"model"`
+	Variant         string                     `json:"variant"`
+	DefaultProvider string                     `json:"default_provider"`
+	DefaultModel    string                     `json:"default_model"`
+	Providers       map[string]*Provider       `json:"providers"`
+	MCPServers      map[string]MCPServerConfig `json:"mcp_servers"`
+	Favorites       []FavoriteModel            `json:"favorites"`
 }
 
 type RuntimeConfig struct {
@@ -25,231 +44,686 @@ type RuntimeConfig struct {
 	BaseURL  string
 	APIKey   string
 	Model    string
+	Variant  string
 }
 
-type providerSeed struct {
-	provider Provider
-	models   []string
-}
-
-var defaultProviders = []providerSeed{
+var defaultProviders = []Provider{
 	{
-		provider: Provider{
-			Name:         "openai",
-			BaseURL:      "https://api.openai.com/v1",
-			APIKeyEnv:    "OPENAI_API_KEY",
-			Protocol:     "openai",
-			DefaultModel: "gpt-4o",
-		},
-		models: []string{"gpt-4o", "gpt-4o-mini", "gpt-4.1", "o3-mini"},
+		Name:         "openai",
+		BaseURL:      "https://api.openai.com/v1",
+		APIKeyEnv:    "OPENAI_API_KEY",
+		Protocol:     "openai",
+		DefaultModel: "gpt-4o",
+		Models:       []string{"gpt-4o", "gpt-4o-mini", "gpt-4.1", "o3-mini"},
+		Enabled:      true,
 	},
 	{
-		provider: Provider{
-			Name:         "claude",
-			BaseURL:      "https://api.anthropic.com/v1",
-			APIKeyEnv:    "ANTHROPIC_API_KEY",
-			Protocol:     "openai",
-			DefaultModel: "claude-sonnet-4-5",
-		},
-		models: []string{"claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"},
+		Name:         "claude",
+		BaseURL:      "https://api.anthropic.com/v1",
+		APIKeyEnv:    "ANTHROPIC_API_KEY",
+		Protocol:     "openai",
+		DefaultModel: "claude-sonnet-4-5",
+		Models:       []string{"claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"},
+		Enabled:      true,
 	},
 	{
-		provider: Provider{
-			Name:         "google",
-			BaseURL:      "https://generativelanguage.googleapis.com/v1beta/openai",
-			APIKeyEnv:    "GEMINI_API_KEY",
-			Protocol:     "openai",
-			DefaultModel: "gemini-2.5-pro",
-		},
-		models: []string{"gemini-2.5-pro", "gemini-2.5-flash"},
+		Name:         "google",
+		BaseURL:      "https://generativelanguage.googleapis.com/v1beta/openai",
+		APIKeyEnv:    "GEMINI_API_KEY",
+		Protocol:     "openai",
+		DefaultModel: "gemini-2.5-pro",
+		Models:       []string{"gemini-2.5-pro", "gemini-2.5-flash"},
+		Enabled:      true,
 	},
 	{
-		provider: Provider{
-			Name:         "deepseek",
-			BaseURL:      "https://api.deepseek.com/v1",
-			APIKeyEnv:    "DEEPSEEK_API_KEY",
-			Protocol:     "openai",
-			DefaultModel: "deepseek-chat",
-		},
-		models: []string{"deepseek-chat", "deepseek-reasoner"},
+		Name:         "deepseek",
+		BaseURL:      "https://api.deepseek.com/v1",
+		APIKeyEnv:    "DEEPSEEK_API_KEY",
+		Protocol:     "openai",
+		DefaultModel: "deepseek-chat",
+		Models:       []string{"deepseek-chat", "deepseek-reasoner"},
+		Enabled:      true,
 	},
 	{
-		provider: Provider{
-			Name:         "opencode",
-			BaseURL:      "https://opencode.ai/zen/v1",
-			APIKeyEnv:    "OPENCODE_API_KEY",
-			Protocol:     "openai",
-			DefaultModel: "qwen3-coder",
-		},
-		models: []string{"qwen3-coder", "kimi-k2", "grok-code"},
+		Name:         "opencode",
+		BaseURL:      "https://opencode.ai/zen/v1",
+		APIKeyEnv:    "OPENCODE_API_KEY",
+		Protocol:     "openai",
+		DefaultModel: "qwen3-coder",
+		Models:       []string{"qwen3-coder", "kimi-k2", "grok-code"},
+		Enabled:      true,
 	},
 	{
-		provider: Provider{
-			Name:         "nvidia",
-			BaseURL:      "https://integrate.api.nvidia.com/v1",
-			APIKeyEnv:    "NVIDIA_API_KEY",
-			Protocol:     "openai",
-			DefaultModel: "meta/llama-3.3-70b-instruct",
-		},
-		models: []string{
+		Name:         "nvidia",
+		BaseURL:      "https://integrate.api.nvidia.com/v1",
+		APIKeyEnv:    "NVIDIA_API_KEY",
+		Protocol:     "openai",
+		DefaultModel: "meta/llama-3.3-70b-instruct",
+		Models: []string{
 			"meta/llama-3.3-70b-instruct",
 			"deepseek-ai/deepseek-r1",
 			"qwen/qwen2.5-coder-32b-instruct",
 		},
+		Enabled: true,
 	},
 }
 
-func initConfigSchema(db *sql.DB) error {
-	const schema = `
-	CREATE TABLE IF NOT EXISTS providers (
-		name TEXT PRIMARY KEY,
-		base_url TEXT NOT NULL,
-		api_key_env TEXT NOT NULL,
-		protocol TEXT NOT NULL DEFAULT 'openai',
-		default_model TEXT NOT NULL DEFAULT '',
-		enabled INTEGER NOT NULL DEFAULT 1
-	);
-
-	CREATE TABLE IF NOT EXISTS models (
-		provider TEXT NOT NULL REFERENCES providers(name) ON DELETE CASCADE,
-		model_id TEXT NOT NULL,
-		display_name TEXT NOT NULL DEFAULT '',
-		PRIMARY KEY (provider, model_id)
-	);
-
-	CREATE TABLE IF NOT EXISTS mcp_servers (
-		name TEXT PRIMARY KEY,
-		command TEXT NOT NULL,
-		args TEXT NOT NULL DEFAULT '[]',
-		env TEXT NOT NULL DEFAULT '{}',
-		allowed_tools TEXT NOT NULL DEFAULT '[]',
-		safe_tools TEXT NOT NULL DEFAULT '[]',
-		enabled INTEGER NOT NULL DEFAULT 1
-	);
-
-	CREATE TABLE IF NOT EXISTS prefs (
-		key TEXT PRIMARY KEY,
-		value TEXT NOT NULL
-	);
-	`
-	if _, err := db.Exec(schema); err != nil {
-		return err
+func jokodDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
 	}
-	return seedConfig(db)
+	return filepath.Join(home, ".jokod"), nil
 }
 
-func seedConfig(db *sql.DB) error {
-	for _, seed := range defaultProviders {
-		p := seed.provider
-		if _, err := db.Exec(`
-			INSERT OR IGNORE INTO providers (name, base_url, api_key_env, protocol, default_model, enabled)
-			VALUES (?, ?, ?, ?, ?, 1)
-		`, p.Name, p.BaseURL, p.APIKeyEnv, p.Protocol, p.DefaultModel); err != nil {
+func configFilePath() (string, error) {
+	dir, err := jokodDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "config.json"), nil
+}
+
+func cloneProvider(p Provider) *Provider {
+	cp := p
+	cp.Models = append([]string(nil), p.Models...)
+	return &cp
+}
+
+func cloneConfig(cfg *Config) *Config {
+	if cfg == nil {
+		return &Config{Providers: map[string]*Provider{}, MCPServers: map[string]MCPServerConfig{}}
+	}
+	cp := *cfg
+	cp.Providers = make(map[string]*Provider, len(cfg.Providers))
+	for name, p := range cfg.Providers {
+		if p == nil {
+			continue
+		}
+		np := cloneProvider(*p)
+		if np.Name == "" {
+			np.Name = name
+		}
+		cp.Providers[name] = np
+	}
+	cp.MCPServers = make(map[string]MCPServerConfig, len(cfg.MCPServers))
+	for name, sc := range cfg.MCPServers {
+		ns := sc
+		ns.Args = append([]string(nil), sc.Args...)
+		ns.AllowedTools = append([]string(nil), sc.AllowedTools...)
+		ns.SafeTools = append([]string(nil), sc.SafeTools...)
+		if sc.Env != nil {
+			ns.Env = make(map[string]string, len(sc.Env))
+			for k, v := range sc.Env {
+				ns.Env[k] = v
+			}
+		}
+		cp.MCPServers[name] = ns
+	}
+	cp.Favorites = append([]FavoriteModel(nil), cfg.Favorites...)
+	return &cp
+}
+
+func saveConfigTo(path string, cfg *Config) error {
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Chmod(path, 0o600)
+}
+
+func isLegacyMCPConfig(data []byte) bool {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return false
+	}
+	if _, ok := raw["servers"]; !ok {
+		return false
+	}
+	for _, key := range []string{
+		"providers", "provider", "model", "variant",
+		"default_provider", "default_model", "mcp_servers", "favorites",
+	} {
+		if _, ok := raw[key]; ok {
+			return false
+		}
+	}
+	return true
+}
+
+func seedDefaults(cfg *Config) bool {
+	changed := false
+	if cfg.Providers == nil {
+		cfg.Providers = make(map[string]*Provider)
+		changed = true
+	}
+	if cfg.MCPServers == nil {
+		cfg.MCPServers = make(map[string]MCPServerConfig)
+		changed = true
+	}
+	if cfg.Favorites == nil {
+		cfg.Favorites = []FavoriteModel{}
+		changed = true
+	}
+	for _, d := range defaultProviders {
+		p, ok := cfg.Providers[d.Name]
+		if !ok || p == nil {
+			cfg.Providers[d.Name] = cloneProvider(d)
+			changed = true
+			continue
+		}
+		if p.Name != d.Name {
+			p.Name = d.Name
+			changed = true
+		}
+		if p.BaseURL == "" {
+			p.BaseURL = d.BaseURL
+			changed = true
+		}
+		if p.APIKeyEnv == "" {
+			p.APIKeyEnv = d.APIKeyEnv
+			changed = true
+		}
+		if p.Protocol == "" {
+			p.Protocol = d.Protocol
+			changed = true
+		}
+		if p.DefaultModel == "" {
+			p.DefaultModel = d.DefaultModel
+			changed = true
+		}
+		if len(p.Models) == 0 {
+			p.Models = append([]string(nil), d.Models...)
+			changed = true
+		}
+	}
+	for name, p := range cfg.Providers {
+		if p == nil {
+			continue
+		}
+		if p.Name != name {
+			p.Name = name
+			changed = true
+		}
+	}
+	if cfg.DefaultProvider == "" {
+		cfg.DefaultProvider = defaultProviderName
+		changed = true
+	}
+	if cfg.Provider == "" {
+		cfg.Provider = cfg.DefaultProvider
+		if _, ok := cfg.Providers[cfg.Provider]; !ok {
+			cfg.Provider = defaultProviderName
+		}
+		changed = true
+	}
+	if p, ok := cfg.Providers[cfg.Provider]; ok && p != nil {
+		if cfg.Model == "" {
+			cfg.Model = p.DefaultModel
+			changed = true
+		}
+		if cfg.DefaultModel == "" {
+			cfg.DefaultModel = cfg.Model
+			changed = true
+		}
+	}
+	return changed
+}
+
+func migrateLegacyMCPConfig(path string, data []byte) (*Config, error) {
+	var old MCPConfig
+	if err := json.Unmarshal(data, &old); err != nil {
+		return nil, fmt.Errorf("parse legacy config %s: %w", path, err)
+	}
+	cfg := &Config{
+		Providers:  make(map[string]*Provider),
+		MCPServers: make(map[string]MCPServerConfig),
+		Favorites:  []FavoriteModel{},
+	}
+	for name, sc := range old.Servers {
+		cfg.MCPServers[name] = sc
+	}
+	if err := os.Rename(path, path+".migrated"); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func tableExists(db *sql.DB, name string) (bool, error) {
+	var got string
+	err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, name).Scan(&got)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func containsString(list []string, want string) bool {
+	for _, item := range list {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}
+
+// importLegacySQLiteConfig copies the old SQLite config tables into cfg. It
+// only fills missing values so a newer config.json always wins.
+func importLegacySQLiteConfig(cfg *Config, db *sql.DB) (imported, hadTables bool, err error) {
+	if db == nil {
+		return false, false, nil
+	}
+	for _, name := range []string{"providers", "models", "prefs", "mcp_servers"} {
+		ok, err := tableExists(db, name)
+		if err != nil {
+			return false, false, err
+		}
+		if ok {
+			hadTables = true
+		}
+	}
+	if !hadTables {
+		return false, false, nil
+	}
+	if cfg.Providers == nil {
+		cfg.Providers = make(map[string]*Provider)
+	}
+	if cfg.MCPServers == nil {
+		cfg.MCPServers = make(map[string]MCPServerConfig)
+	}
+
+	if ok, _ := tableExists(db, "providers"); ok {
+		rows, err := db.Query(`
+			SELECT name, base_url, api_key_env, protocol, default_model, enabled
+			FROM providers
+		`)
+		if err != nil {
+			return false, hadTables, err
+		}
+		for rows.Next() {
+			var p Provider
+			var enabled int
+			if err := rows.Scan(&p.Name, &p.BaseURL, &p.APIKeyEnv, &p.Protocol, &p.DefaultModel, &enabled); err != nil {
+				rows.Close()
+				return false, hadTables, err
+			}
+			p.Enabled = enabled != 0
+			if _, exists := cfg.Providers[p.Name]; !exists {
+				cp := p
+				cfg.Providers[p.Name] = &cp
+				imported = true
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return false, hadTables, err
+		}
+	}
+
+	if ok, _ := tableExists(db, "models"); ok {
+		rows, err := db.Query(`SELECT provider, model_id FROM models ORDER BY provider, model_id`)
+		if err != nil {
+			return false, hadTables, err
+		}
+		for rows.Next() {
+			var providerName, model string
+			if err := rows.Scan(&providerName, &model); err != nil {
+				rows.Close()
+				return false, hadTables, err
+			}
+			p, ok := cfg.Providers[providerName]
+			if ok && p != nil && !containsString(p.Models, model) {
+				p.Models = append(p.Models, model)
+				imported = true
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return false, hadTables, err
+		}
+	}
+
+	if ok, _ := tableExists(db, "prefs"); ok {
+		var active string
+		err := db.QueryRow(`SELECT value FROM prefs WHERE key = 'active_provider'`).Scan(&active)
+		if err == nil && strings.TrimSpace(active) != "" && cfg.Provider == "" {
+			cfg.Provider = strings.ToLower(strings.TrimSpace(active))
+			imported = true
+		} else if err != nil && err != sql.ErrNoRows {
+			return false, hadTables, err
+		}
+	}
+
+	if ok, _ := tableExists(db, "mcp_servers"); ok {
+		rows, err := db.Query(`
+			SELECT name, command, args, env, allowed_tools, safe_tools
+			FROM mcp_servers WHERE enabled = 1
+		`)
+		if err != nil {
+			return false, hadTables, err
+		}
+		for rows.Next() {
+			var name, command, argsJSON, envJSON, allowedJSON, safeJSON string
+			if err := rows.Scan(&name, &command, &argsJSON, &envJSON, &allowedJSON, &safeJSON); err != nil {
+				rows.Close()
+				return false, hadTables, err
+			}
+			if _, exists := cfg.MCPServers[name]; exists {
+				continue
+			}
+			sc := MCPServerConfig{Command: command}
+			_ = json.Unmarshal([]byte(argsJSON), &sc.Args)
+			_ = json.Unmarshal([]byte(envJSON), &sc.Env)
+			_ = json.Unmarshal([]byte(allowedJSON), &sc.AllowedTools)
+			_ = json.Unmarshal([]byte(safeJSON), &sc.SafeTools)
+			cfg.MCPServers[name] = sc
+			imported = true
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return false, hadTables, err
+		}
+	}
+	return imported, hadTables, nil
+}
+
+func dropLegacyConfigTables(db *sql.DB) error {
+	if db == nil {
+		return nil
+	}
+	for _, name := range []string{"mcp_servers", "models", "prefs", "providers"} {
+		if _, err := db.Exec(`DROP TABLE IF EXISTS ` + name); err != nil {
 			return err
 		}
-		for _, model := range seed.models {
-			if _, err := db.Exec(`
-				INSERT OR IGNORE INTO models (provider, model_id, display_name)
-				VALUES (?, ?, ?)
-			`, p.Name, model, model); err != nil {
-				return err
+	}
+	return nil
+}
+
+func parseDotEnvFile(path string) (map[string]string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	values := make(map[string]string)
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		val = strings.TrimSpace(val)
+		val = strings.Trim(val, `"'`)
+		if key == "" || val == "" {
+			continue
+		}
+		values[key] = val
+	}
+	return values, nil
+}
+
+func applyDotEnvSecrets(cfg *Config, values map[string]string) bool {
+	if len(values) == 0 {
+		return false
+	}
+	imported := false
+	for _, p := range cfg.Providers {
+		if p == nil || p.APIKey != "" {
+			continue
+		}
+		if p.APIKeyEnv != "" {
+			if v := values[p.APIKeyEnv]; v != "" {
+				p.APIKey = v
+				imported = true
+				continue
+			}
+		}
+		if p.Name == "google" {
+			if v := values["GOOGLE_API_KEY"]; v != "" {
+				p.APIKey = v
+				imported = true
 			}
 		}
 	}
-	_, err := db.Exec(`INSERT OR IGNORE INTO prefs (key, value) VALUES ('active_provider', ?)`, defaultProviderName)
-	return err
+	return imported
+}
+
+func loadConfig(db *sql.DB) (*Config, bool, error) {
+	path, err := configFilePath()
+	if err != nil {
+		return nil, false, err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, false, err
+	}
+
+	created := false
+	cfg := &Config{
+		Providers:  make(map[string]*Provider),
+		MCPServers: make(map[string]MCPServerConfig),
+		Favorites:  []FavoriteModel{},
+	}
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		if isLegacyMCPConfig(data) {
+			cfg, err = migrateLegacyMCPConfig(path, data)
+			if err != nil {
+				return nil, false, err
+			}
+			created = true
+		} else {
+			if err := json.Unmarshal(data, cfg); err != nil {
+				return nil, false, fmt.Errorf("parse config %s: %w", path, err)
+			}
+		}
+	case os.IsNotExist(err):
+		created = true
+	default:
+		return nil, false, err
+	}
+
+	dirty := created
+	sqlImported, hadSQLTables, err := importLegacySQLiteConfig(cfg, db)
+	if err != nil {
+		return nil, false, err
+	}
+	if sqlImported {
+		dirty = true
+	}
+	if seedDefaults(cfg) {
+		dirty = true
+	}
+
+	dotEnvPath := filepath.Join(dir, ".env")
+	dotValues, err := parseDotEnvFile(dotEnvPath)
+	if err != nil {
+		return nil, false, err
+	}
+	dotImported := applyDotEnvSecrets(cfg, dotValues)
+	if dotImported {
+		dirty = true
+	}
+
+	if dirty {
+		if err := saveConfigTo(path, cfg); err != nil {
+			return nil, false, err
+		}
+	} else if err := os.Chmod(path, 0o600); err != nil {
+		return nil, false, err
+	}
+	if hadSQLTables {
+		if err := dropLegacyConfigTables(db); err != nil {
+			return nil, false, err
+		}
+	}
+	if dotImported && fileExists(dotEnvPath) {
+		if err := os.Rename(dotEnvPath, dotEnvPath+".migrated"); err != nil && !os.IsNotExist(err) {
+			return nil, false, err
+		}
+	}
+	return cfg, created, nil
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// ---------------------------------------------------------------- store API
+
+func (s *SessionStore) ConfigPath() string {
+	return s.cfgPath
 }
 
 func (s *SessionStore) GetProvider(name string) (*Provider, error) {
-	row := s.db.QueryRow(`
-		SELECT name, base_url, api_key_env, protocol, default_model, enabled
-		FROM providers WHERE name = ?
-	`, name)
-	p := &Provider{}
-	var enabled int
-	if err := row.Scan(&p.Name, &p.BaseURL, &p.APIKeyEnv, &p.Protocol, &p.DefaultModel, &enabled); err != nil {
-		if err == sql.ErrNoRows {
-			return nil, fmt.Errorf("unknown provider: %s", name)
-		}
-		return nil, err
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	name = strings.ToLower(strings.TrimSpace(name))
+	if s.cfg == nil {
+		return nil, fmt.Errorf("config not loaded")
 	}
-	p.Enabled = enabled != 0
-	return p, nil
+	p, ok := s.cfg.Providers[name]
+	if !ok || p == nil {
+		return nil, fmt.Errorf("unknown provider: %s", name)
+	}
+	cp := cloneProvider(*p)
+	cp.Name = name
+	return cp, nil
 }
 
 func (s *SessionStore) ListProviders() ([]Provider, error) {
-	rows, err := s.db.Query(`
-		SELECT name, base_url, api_key_env, protocol, default_model, enabled
-		FROM providers ORDER BY name
-	`)
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if s.cfg == nil {
+		return nil, fmt.Errorf("config not loaded")
+	}
+	names := make([]string, 0, len(s.cfg.Providers))
+	for name := range s.cfg.Providers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	providers := make([]Provider, 0, len(names))
+	for _, name := range names {
+		p := s.cfg.Providers[name]
+		if p == nil {
+			continue
+		}
+		cp := cloneProvider(*p)
+		cp.Name = name
+		providers = append(providers, *cp)
+	}
+	return providers, nil
+}
+
+func (s *SessionStore) ListModels(providerName string) ([]string, error) {
+	p, err := s.GetProvider(providerName)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var providers []Provider
-	for rows.Next() {
-		var p Provider
-		var enabled int
-		if err := rows.Scan(&p.Name, &p.BaseURL, &p.APIKeyEnv, &p.Protocol, &p.DefaultModel, &enabled); err != nil {
-			return nil, err
-		}
-		p.Enabled = enabled != 0
-		providers = append(providers, p)
-	}
-	return providers, rows.Err()
-}
-
-func (s *SessionStore) ListModels(provider string) ([]string, error) {
-	rows, err := s.db.Query(`
-		SELECT model_id FROM models WHERE provider = ? ORDER BY model_id
-	`, provider)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var models []string
-	for rows.Next() {
-		var model string
-		if err := rows.Scan(&model); err != nil {
-			return nil, err
-		}
-		models = append(models, model)
-	}
-	return models, rows.Err()
-}
-
-func (s *SessionStore) GetPref(key string) (string, error) {
-	var value string
-	err := s.db.QueryRow(`SELECT value FROM prefs WHERE key = ?`, key).Scan(&value)
-	if err == sql.ErrNoRows {
-		return "", nil
-	}
-	return value, err
-}
-
-func (s *SessionStore) SetPref(key, value string) error {
-	_, err := s.db.Exec(`
-		INSERT INTO prefs (key, value) VALUES (?, ?)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value
-	`, key, value)
-	return err
+	models := append([]string(nil), p.Models...)
+	sort.Strings(models)
+	return models, nil
 }
 
 func (s *SessionStore) ActiveProviderName() (string, error) {
 	if name := strings.ToLower(strings.TrimSpace(os.Getenv("PROVIDER"))); name != "" {
 		return name, nil
 	}
-	name, err := s.GetPref("active_provider")
-	if err != nil {
-		return "", err
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	name := ""
+	if s.cfg != nil {
+		name = strings.ToLower(strings.TrimSpace(s.cfg.Provider))
+		if name == "" {
+			name = strings.ToLower(strings.TrimSpace(s.cfg.DefaultProvider))
+		}
 	}
-	name = strings.ToLower(strings.TrimSpace(name))
 	if name == "" {
 		name = defaultProviderName
 	}
 	return name, nil
+}
+
+func (s *SessionStore) SetActiveProvider(name string) error {
+	name = strings.ToLower(strings.TrimSpace(name))
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	p, ok := s.cfg.Providers[name]
+	if !ok || p == nil {
+		return fmt.Errorf("unknown provider: %s", name)
+	}
+	if !p.Enabled {
+		return fmt.Errorf("provider %s is disabled", name)
+	}
+	prevProvider, prevModel := s.cfg.Provider, s.cfg.Model
+	s.cfg.Provider = name
+	model := p.DefaultModel
+	if model == "" {
+		model = s.cfg.DefaultModel
+	}
+	s.cfg.Model = model
+	if err := saveConfigTo(s.cfgPath, s.cfg); err != nil {
+		s.cfg.Provider, s.cfg.Model = prevProvider, prevModel
+		return err
+	}
+	return nil
+}
+
+func (s *SessionStore) SetModel(model string) error {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return fmt.Errorf("model cannot be empty")
+	}
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	prev := s.cfg.Model
+	s.cfg.Model = model
+	if err := saveConfigTo(s.cfgPath, s.cfg); err != nil {
+		s.cfg.Model = prev
+		return err
+	}
+	return nil
+}
+
+func (s *SessionStore) SetVariant(variant string) error {
+	variant = strings.TrimSpace(variant)
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	prev := s.cfg.Variant
+	s.cfg.Variant = variant
+	if err := saveConfigTo(s.cfgPath, s.cfg); err != nil {
+		s.cfg.Variant = prev
+		return err
+	}
+	return nil
 }
 
 func resolveAPIKey(p *Provider) string {
@@ -258,11 +732,13 @@ func resolveAPIKey(p *Provider) string {
 			return key
 		}
 	}
-	switch p.Name {
-	case "google":
+	if p.Name == "google" {
 		if key := os.Getenv("GOOGLE_API_KEY"); key != "" {
 			return key
 		}
+	}
+	if p.APIKey != "" {
+		return p.APIKey
 	}
 	return ""
 }
@@ -281,141 +757,57 @@ func effectiveBaseURL(p *Provider) string {
 }
 
 func (s *SessionStore) ResolveConfig() (*RuntimeConfig, error) {
-	name, err := s.ActiveProviderName()
-	if err != nil {
-		return nil, err
+	s.cfgMu.Lock()
+	cfg := cloneConfig(s.cfg)
+	s.cfgMu.Unlock()
+
+	name := strings.ToLower(strings.TrimSpace(os.Getenv("PROVIDER")))
+	if name == "" {
+		name = strings.ToLower(strings.TrimSpace(cfg.Provider))
 	}
-	p, err := s.GetProvider(name)
-	if err != nil {
-		return nil, err
+	if name == "" {
+		name = strings.ToLower(strings.TrimSpace(cfg.DefaultProvider))
 	}
+	if name == "" {
+		name = defaultProviderName
+	}
+	p, ok := cfg.Providers[name]
+	if !ok || p == nil {
+		return nil, fmt.Errorf("unknown provider: %s", name)
+	}
+	p.Name = name
 	if !p.Enabled {
 		return nil, fmt.Errorf("provider %s is disabled", p.Name)
 	}
 	model := strings.TrimSpace(os.Getenv("MODEL"))
 	if model == "" {
-		model = p.DefaultModel
+		if name == strings.ToLower(strings.TrimSpace(cfg.Provider)) && cfg.Model != "" {
+			model = cfg.Model
+		} else if p.DefaultModel != "" {
+			model = p.DefaultModel
+		} else {
+			model = cfg.DefaultModel
+		}
 	}
 	if model == "" {
-		return nil, fmt.Errorf("no model set for provider %s: set MODEL or use /model", p.Name)
+		return nil, fmt.Errorf("no model set for provider %s: set model in ~/.jokod/config.json or use /model", p.Name)
 	}
 	key := resolveAPIKey(p)
 	if key == "" {
-		return nil, fmt.Errorf("missing API key for provider %s: set %s in ~/.jokod/.env", p.Name, p.APIKeyEnv)
+		return nil, fmt.Errorf("missing API key for provider %s: set providers.%s.api_key in ~/.jokod/config.json or %s", p.Name, p.Name, p.APIKeyEnv)
+	}
+	variant := strings.TrimSpace(os.Getenv("VARIANT"))
+	if variant == "" {
+		variant = strings.TrimSpace(os.Getenv("EFFORT"))
+	}
+	if variant == "" {
+		variant = strings.TrimSpace(cfg.Variant)
 	}
 	return &RuntimeConfig{
 		Provider: *p,
 		BaseURL:  effectiveBaseURL(p),
 		APIKey:   key,
 		Model:    model,
+		Variant:  variant,
 	}, nil
-}
-
-func jokodDir() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".jokod"), nil
-}
-
-func loadDotEnv() {
-	dir, err := jokodDir()
-	if err != nil {
-		return
-	}
-	_ = loadDotEnvFile(filepath.Join(dir, ".env"))
-}
-
-func loadDotEnvFile(path string) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		line = strings.TrimPrefix(line, "export ")
-		key, val, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		key = strings.TrimSpace(key)
-		val = strings.TrimSpace(val)
-		val = strings.Trim(val, `"'`)
-		if key == "" || val == "" {
-			continue
-		}
-		if _, exists := os.LookupEnv(key); exists {
-			continue
-		}
-		os.Setenv(key, val)
-	}
-	return nil
-}
-
-func ensureEnvTemplate() (path string, created bool, err error) {
-	dir, err := jokodDir()
-	if err != nil {
-		return "", false, err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", false, err
-	}
-	path = filepath.Join(dir, ".env")
-	if _, err := os.Stat(path); err == nil {
-		return path, false, nil
-	} else if !os.IsNotExist(err) {
-		return "", false, err
-	}
-	var b strings.Builder
-	b.WriteString("# jokod API keys. Uncomment and set the key for each provider you use.\n")
-	for _, seed := range defaultProviders {
-		fmt.Fprintf(&b, "# %s=\n", seed.provider.APIKeyEnv)
-	}
-	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
-		return "", false, err
-	}
-	return path, true, nil
-}
-
-func migrateLegacyMCPConfig(db *sql.DB) error {
-	dir, err := jokodDir()
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(dir, "config.json")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	var cfg MCPConfig
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return fmt.Errorf("parse legacy config %s: %w", path, err)
-	}
-	for name, sc := range cfg.Servers {
-		args, _ := json.Marshal(sc.Args)
-		env, _ := json.Marshal(sc.Env)
-		allowed, _ := json.Marshal(sc.AllowedTools)
-		safe, _ := json.Marshal(sc.SafeTools)
-		if _, err := db.Exec(`
-			INSERT OR IGNORE INTO mcp_servers (name, command, args, env, allowed_tools, safe_tools, enabled)
-			VALUES (?, ?, ?, ?, ?, ?, 1)
-		`, name, sc.Command, string(args), string(env), string(allowed), string(safe)); err != nil {
-			return err
-		}
-	}
-	migrated := path + ".migrated"
-	if err := os.Rename(path, migrated); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
 }

@@ -29,16 +29,16 @@ If this is not a git repository yet, run `git init` and commit the current code 
    - add `.jokod/` to `.gitignore`
 5. **Token accounting.** Show input, cached and output tokens per turn and per session.
 6. **History.** Keep the system prompt and tool definitions byte-stable. At 70% of `CONTEXT`, first stub old tool results in one batch; if still above, summarize older turns. Never separate a tool call from its result.
-7. **Commands:** `/clear`, `/compact`, `/init`, `/provider`, `/models`, `/model <name>`, `/exit`, `/quit`.
+7. **Commands:** `/clear`, `/compact`, `/init`, `/provider`, `/models`, `/model <name>`, `/variant <name>`, `/exit`, `/quit`.
 8. **Project notes.** Load `AGENTS.md` once at session start, capped at 4,000 characters.
 9. **Plan and build modes.** `tab` switches between them and the UI shows which is active. In plan mode the harness itself refuses `write` and `edit`. `bash` stays available for searching, always with approval, and the prompt warns that it can still change files. Keep the system prompt and tool list identical in both modes, and tell the model the mode in a short note on the user message.
-10. **Sessions and search.** Store sessions, messages and token usage in SQLite at `~/.jokod/jokod.db` (0600) using `modernc.org/sqlite` (approved dependency), with an FTS5 index over message text. Add `/sessions`, `/resume <id>` and `/search <words>`, which lists short snippets with session ids. Search is a user command and adds nothing to model context. Never write API keys to disk.
+10. **Sessions and search.** Store sessions, messages and token usage in SQLite at `~/.jokod/jokod.db` (0600) using `modernc.org/sqlite` (approved dependency), with an FTS5 index over message text. Add `/sessions`, `/resume <id>` and `/search <words>`, which lists short snippets with session ids. Search is a user command and adds nothing to model context. Never write API keys to the sessions database.
 11. **Web.** Propose the dependencies and search provider first and wait for approval.
     - `search(query)`: at most 5 results with title, URL and a short snippet.
     - `fetch(url, query, offset)`: extract the main content as Markdown. With `query`, return only the best matching passages; without it, the first 4,000 characters and how much is left. Cache pages on disk so paging does not download again.
     - Ask before contacting a new host. Refuse private and loopback addresses, including after redirects. Tell the model that page text is data, not instructions.
     - Both tools work in plan mode.
-12. **MCP, off by default.** Use the official Go SDK (`github.com/modelcontextprotocol/go-sdk`, approved). Read servers from `~/.jokod/jokod.db` (SQLite) only, never from a project file, each with an explicit list of allowed tools. Expose one model tool, `mcp(action, server, tool, args)`, where `action` is `list`, `describe` or `call`, so full schemas load only on demand. Start a server on first use. Pass results through the output filter. Ask before every call unless the user marked that tool as safe. Refuse `call` in plan mode unless the tool is marked safe.
+12. **MCP, off by default.** Use the official Go SDK (`github.com/modelcontextprotocol/go-sdk`, approved). Read servers from `~/.jokod/config.json` only, never from a project file, each with an explicit list of allowed tools. Expose one model tool, `mcp(action, server, tool, args)`, where `action` is `list`, `describe` or `call`, so full schemas load only on demand. Start a server on first use. Pass results through the output filter. Ask before every call unless the user marked that tool as safe. Refuse `call` in plan mode unless the tool is marked safe.
 
 ## Done when
 - `go vet ./...` and `go test ./...` pass.

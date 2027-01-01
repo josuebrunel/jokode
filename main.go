@@ -587,9 +587,7 @@ func truncateStr(s string, n int) string {
 // ---------------------------------------------------------------- main
 
 func run() error {
-	loadDotEnv()
-
-	// Create session store (also initializes config tables and seeds providers)
+	// Create session store and load config.json (seeding default providers if needed)
 	store, err := NewSessionStore()
 	if err != nil {
 		return fmt.Errorf("session store: %w", err)
@@ -626,7 +624,7 @@ func run() error {
 		baseURL:      cfg.BaseURL,
 		key:          cfg.APIKey,
 		model:        cfg.Model,
-		effort:       os.Getenv("EFFORT"),
+		effort:       cfg.Variant,
 		root:         root,
 		contextLimit: limit,
 		history:      []Message{{Role: "system", Content: systemPrompt}},
@@ -656,18 +654,11 @@ func run() error {
 }
 
 func runInit() error {
-	loadDotEnv()
-
 	store, err := NewSessionStore()
 	if err != nil {
 		return fmt.Errorf("session store: %w", err)
 	}
 	defer store.Close()
-
-	envPath, created, err := ensureEnvTemplate()
-	if err != nil {
-		return err
-	}
 
 	providers, err := store.ListProviders()
 	if err != nil {
@@ -678,12 +669,13 @@ func runInit() error {
 		return err
 	}
 
+	cfgPath := store.ConfigPath()
 	fmt.Println("jokod initialized")
 	fmt.Printf("  database:  ~/.jokod/jokod.db\n")
-	if created {
-		fmt.Printf("  env file:  %s (created)\n", envPath)
+	if store.configCreated {
+		fmt.Printf("  config:    %s (created)\n", cfgPath)
 	} else {
-		fmt.Printf("  env file:  %s\n", envPath)
+		fmt.Printf("  config:    %s\n", cfgPath)
 	}
 	fmt.Println("  providers:")
 	for _, p := range providers {
@@ -691,14 +683,14 @@ func runInit() error {
 		if p.Name == active {
 			marker = "*"
 		}
-		keyState := "missing " + p.APIKeyEnv
+		keyState := "missing api_key (" + p.APIKeyEnv + ")"
 		if resolveAPIKey(&p) != "" {
 			keyState = "key set"
 		}
 		fmt.Printf("    %s %-10s %-50s %s\n", marker, p.Name, p.BaseURL, keyState)
 	}
 	fmt.Println()
-	fmt.Printf("Add your API keys to %s and run: jokod\n", envPath)
+	fmt.Printf("Set providers.<name>.api_key in %s (or the matching env var) and run: jokod\n", cfgPath)
 	return nil
 }
 

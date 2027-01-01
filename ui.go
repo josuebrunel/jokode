@@ -102,6 +102,7 @@ var slashCommands = []commandInfo{
 	{name: "/provider", desc: "List or switch providers"},
 	{name: "/models", desc: "List models for a provider"},
 	{name: "/model", desc: "Switch model", takesArg: true},
+	{name: "/variant", desc: "Set reasoning variant", takesArg: true},
 	{name: "/sessions", desc: "List saved sessions"},
 	{name: "/resume", desc: "Resume a session", takesArg: true},
 	{name: "/search", desc: "Search message history", takesArg: true},
@@ -402,7 +403,27 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 			return nil
 		}
 		m.agent.model = parts[1]
+		if m.store != nil {
+			if err := m.store.SetModel(parts[1]); err != nil {
+				m.add("warn", fmt.Sprintf("Failed to save model: %v", err))
+				return nil
+			}
+		}
 		m.add("meta", fmt.Sprintf("Model changed to %s", parts[1]))
+		return nil
+	case "/variant":
+		if len(parts) < 2 {
+			m.add("warn", "Usage: /variant <name>")
+			return nil
+		}
+		m.agent.effort = parts[1]
+		if m.store != nil {
+			if err := m.store.SetVariant(parts[1]); err != nil {
+				m.add("warn", fmt.Sprintf("Failed to save variant: %v", err))
+				return nil
+			}
+		}
+		m.add("meta", fmt.Sprintf("Variant changed to %s", parts[1]))
 		return nil
 	case "/provider":
 		if len(parts) < 2 {
@@ -491,18 +512,18 @@ func (m *model) switchProvider(name string) tea.Cmd {
 		m.add("warn", fmt.Sprintf("Provider %s is disabled", p.Name))
 		return nil
 	}
+	if err := m.store.SetActiveProvider(p.Name); err != nil {
+		m.add("warn", fmt.Sprintf("Failed to save provider preference: %v", err))
+		return nil
+	}
 	key := resolveAPIKey(p)
 	m.agent.provider = p.Name
 	m.agent.baseURL = effectiveBaseURL(p)
 	m.agent.key = key
 	m.agent.model = p.DefaultModel
-	if err := m.store.SetPref("active_provider", p.Name); err != nil {
-		m.add("warn", fmt.Sprintf("Failed to save provider preference: %v", err))
-		return nil
-	}
 	if key == "" {
-		m.add("warn", fmt.Sprintf("Provider changed to %s (model %s), but %s is not set in ~/.jokod/.env",
-			p.Name, p.DefaultModel, p.APIKeyEnv))
+		m.add("warn", fmt.Sprintf("Provider changed to %s (model %s), but providers.%s.api_key is not set in %s (or %s)",
+			p.Name, p.DefaultModel, p.Name, m.store.ConfigPath(), p.APIKeyEnv))
 	} else {
 		m.add("meta", fmt.Sprintf("Provider changed to %s (model %s)", p.Name, p.DefaultModel))
 	}

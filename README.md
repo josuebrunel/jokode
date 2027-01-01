@@ -35,17 +35,18 @@ git clone https://github.com/josuebrunel/jokode.git
 cd jokode
 go build -o jokod .
 
-# 2. Initialize config (~/.jokod/jokod.db and ~/.jokod/.env)
+# 2. Initialize config (~/.jokod/config.json and ~/.jokod/jokod.db)
 ./jokod --init
 
-# 3. Add an API key to ~/.jokod/.env (chmod 600), e.g.
+# 3. Add an API key in ~/.jokod/config.json under providers.<name>.api_key
+#    (the file is chmod 600), or export the provider's env var, e.g.
 #    OPENAI_API_KEY=sk-...
 
 # 4. Run (defaults to provider openai, model gpt-4o)
 ./jokod
 
-# Optional: pick another provider and model for one run
-PROVIDER=deepseek MODEL=deepseek-chat ./jokod
+# Optional: pick another provider, model and variant for one run
+PROVIDER=deepseek MODEL=deepseek-chat VARIANT=high ./jokod
 ```
 
 ## Features
@@ -59,7 +60,9 @@ PROVIDER=deepseek MODEL=deepseek-chat ./jokod
 - **History pruning**: At 70% context, stubs old tool results then summarizes older turns
 - **Plan/Build modes**: Tab to switch; plan mode refuses write/edit, bash stays with approval
 - **Project notes**: Loads `AGENTS.md` at startup (4K cap)
-- **Slash commands**: `/clear`, `/compact`, `/init`, `/provider`, `/models`, `/model`, `/exit`, `/quit`, `/sessions`, `/resume`, `/search`
+- **Single JSON config**: All settings, providers, secrets, MCP servers and favorites in `~/.jokod/config.json` (0600)
+- **Model variants**: Optional reasoning effort/variant saved in config or set with `/variant`
+- **Slash commands**: `/clear`, `/compact`, `/init`, `/provider`, `/models`, `/model`, `/variant`, `/exit`, `/quit`, `/sessions`, `/resume`, `/search`
 - **Command autocomplete**: Type `/` to open the command menu; Up/Down navigate, Tab completes, Enter runs or asks for arguments
 - **Sessions & search**: SQLite at `~/.jokod/jokod.db` with FTS5 full-text search
 - **Web tools**: Search (DuckDuckGo) and fetch (HTML to Markdown, passage selection, caching, host approval)
@@ -82,6 +85,7 @@ PROVIDER=deepseek MODEL=deepseek-chat ./jokod
 | `/provider [name]` | List or switch providers |
 | `/models [provider]` | List models for a provider |
 | `/model <name>` | Switch model |
+| `/variant <name>` | Set reasoning variant (for example `low`, `medium`, `high`) |
 | `/exit` | Exit the application |
 | `/quit` | Exit the application |
 | `/sessions` | List saved sessions |
@@ -90,17 +94,57 @@ PROVIDER=deepseek MODEL=deepseek-chat ./jokod
 
 ## Configuration
 
-Everything except API keys is stored in SQLite at `~/.jokod/jokod.db` (sessions, providers, models, MCP servers, preferences). API keys are stored in `~/.jokod/.env` with `0600` permissions and are never written to the database. Run `jokod --init` to create the database and the `.env` template.
+All configuration lives in `~/.jokod/config.json` with `0600` permissions: active provider, model, variant, defaults, provider definitions (including API keys), MCP servers, and favorites. Sessions, messages, and token usage stay in SQLite at `~/.jokod/jokod.db` so search and history remain fast. Run `jokod --init` to create both files and seed the default providers.
 
-### API keys
+### config.json example
 
-```bash
-# ~/.jokod/.env (chmod 600)
-OPENAI_API_KEY=sk-...
-ANTHROPIC_API_KEY=sk-ant-...
+```json
+{
+  "provider": "openai",
+  "model": "gpt-4o",
+  "variant": "high",
+  "default_provider": "openai",
+  "default_model": "gpt-4o",
+  "providers": {
+    "openai": {
+      "base_url": "https://api.openai.com/v1",
+      "api_key_env": "OPENAI_API_KEY",
+      "api_key": "sk-...",
+      "protocol": "openai",
+      "default_model": "gpt-4o",
+      "models": ["gpt-4o", "gpt-4o-mini", "gpt-4.1", "o3-mini"],
+      "enabled": true
+    }
+  },
+  "mcp_servers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
+      "allowed_tools": ["read_file"],
+      "safe_tools": ["read_file"]
+    }
+  },
+  "favorites": [
+    {"provider": "openai", "model": "gpt-4o"}
+  ]
+}
 ```
 
-Normal environment variables take precedence over `.env` values.
+Default providers (`openai`, `claude`, `google`, `deepseek`, `opencode`, `nvidia`) are seeded automatically if missing, including their base URL, API key env name, default model, and model list.
+
+### API keys and overrides
+
+Set a provider's key with `providers.<name>.api_key` in `config.json`. Environment variables still work and take precedence over stored secrets:
+
+```bash
+OPENAI_API_KEY=sk-...
+PROVIDER=deepseek MODEL=deepseek-chat VARIANT=high ./jokod
+```
+
+- `PROVIDER`, `MODEL`, and `VARIANT` (or `EFFORT`) override the stored active settings.
+- `JOKOD_BASE_URL` (or `OPENAI_BASE_URL` for the openai provider) overrides the base URL.
+- Use `/provider <name>` inside the TUI to switch providers; the choice is saved to `config.json`.
+- Use `/models` to list models for the active provider, `/model <name>` to switch model, and `/variant <name>` to set the reasoning variant.
 
 ### Built-in providers
 
@@ -113,14 +157,11 @@ Normal environment variables take precedence over `.env` values.
 | `opencode` | `OPENCODE_API_KEY` | `https://opencode.ai/zen/v1` | `qwen3-coder` |
 | `nvidia` | `NVIDIA_API_KEY` | `https://integrate.api.nvidia.com/v1` | `meta/llama-3.3-70b-instruct` |
 
-- `PROVIDER` and `MODEL` override the stored provider preference and model.
-- `JOKOD_BASE_URL` (or `OPENAI_BASE_URL` for the openai provider) overrides the base URL.
-- Use `/provider <name>` inside the TUI to switch providers; the choice is saved to SQLite.
-- Use `/models` to list models for the active provider, and `/model <name>` to switch model.
+### MCP servers and migration
 
-### MCP servers
+MCP server definitions live under `mcp_servers` in `config.json`.
 
-MCP server definitions live in the `mcp_servers` table in SQLite. Legacy `~/.jokod/config.json` files are imported automatically on first run and renamed to `config.json.migrated`.
+On first run, jokod automatically migrates the previous SQLite config tables (`providers`, `models`, `prefs`, `mcp_servers`) and `~/.jokod/.env` keys into `config.json`, then drops the old tables and renames the env file to `.env.migrated`. Legacy MCP-only `config.json` files are imported and backed up as `config.json.migrated`.
 
 ## Development
 
@@ -137,7 +178,7 @@ jokode/
 ├── main.go         # Agent loop, LLM client, tools, entry point
 ├── ui.go           # Bubble Tea TUI, command menu
 ├── session.go      # SQLite sessions/messages + FTS5
-├── config.go       # SQLite providers/models/prefs, .env loader
+├── config.go       # config.json providers/models/secrets, migration
 ├── web.go          # Web search & fetch
 ├── mcp.go          # Model Context Protocol
 ├── diff.go         # Diff rendering (go-udiff + chroma)

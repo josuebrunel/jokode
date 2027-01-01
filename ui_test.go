@@ -7,7 +7,7 @@ func TestCommandMatches(t *testing.T) {
 		input string
 		want  []string
 	}{
-		{"/", []string{"/clear", "/compact", "/init", "/provider", "/models", "/model", "/sessions", "/resume", "/search", "/exit", "/quit"}},
+		{"/", []string{"/clear", "/compact", "/init", "/provider", "/models", "/model", "/variant", "/sessions", "/resume", "/search", "/exit", "/quit"}},
 		{"/mo", []string{"/models", "/model"}},
 		{"/MOD", []string{"/models", "/model"}},
 		{"/zzz", nil},

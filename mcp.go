@@ -34,29 +34,17 @@ type MCPManager struct {
 }
 
 func (s *SessionStore) LoadMCPConfig() (*MCPConfig, error) {
-	rows, err := s.db.Query(`
-		SELECT name, command, args, env, allowed_tools, safe_tools
-		FROM mcp_servers WHERE enabled = 1
-	`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
 
 	config := &MCPConfig{Servers: make(map[string]MCPServerConfig)}
-	for rows.Next() {
-		var name, command, argsJSON, envJSON, allowedJSON, safeJSON string
-		if err := rows.Scan(&name, &command, &argsJSON, &envJSON, &allowedJSON, &safeJSON); err != nil {
-			return nil, err
-		}
-		sc := MCPServerConfig{Command: command}
-		_ = json.Unmarshal([]byte(argsJSON), &sc.Args)
-		_ = json.Unmarshal([]byte(envJSON), &sc.Env)
-		_ = json.Unmarshal([]byte(allowedJSON), &sc.AllowedTools)
-		_ = json.Unmarshal([]byte(safeJSON), &sc.SafeTools)
+	if s.cfg == nil {
+		return config, nil
+	}
+	for name, sc := range s.cfg.MCPServers {
 		config.Servers[name] = sc
 	}
-	return config, rows.Err()
+	return config, nil
 }
 
 func LoadMCPConfig(store *SessionStore) (*MCPConfig, error) {
