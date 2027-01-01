@@ -69,7 +69,7 @@ go build -o jokod .
 - **Output filter**: Strips ANSI, collapses repeats, caps at 8K (head+tail), special handling for `go test`
 - **Token accounting**: Input/cached/output tokens per turn and per session
 - **History pruning**: At 70% context, stubs old tool results then summarizes older turns
-- **Plan/Build modes**: Tab to switch; Build is red, Plan is blue, and plan mode refuses write/edit while bash stays with approval
+- **Plan/Build modes**: Tab to switch; Build is red and autonomous by default, Plan is blue, refuses write/edit, and asks before bash commands
 - **Permission choices**: Tool approvals show selectable options (`Allow once`, `Always allow`, `Deny`) with arrow/Enter selection or `y`/`a`/`n` shortcuts; `Always allow` saves an exact tool/target rule
 - **CLI permissions**: One-off `--allow`/`--deny` flags, persisted rules via `jokod permissions`, and numbered approval choices during headless `run`
 - **Project notes**: Loads `AGENTS.md` at startup (4K cap), falling back to a built-in harness note or `default_agents_md` in `config.json`
@@ -204,7 +204,7 @@ Project notes are loaded from `AGENTS.md` in the directory where you launch `jok
 
 ### Permissions
 
-`write`, `edit`, and `bash` ask for approval by default. Rules live under `permissions` in `config.json` and use `tool` or `tool:target` keys, where the target is the bash command or file path:
+Build mode allows `write`, `edit`, and `bash` by default; Plan mode refuses `write`/`edit` and asks before `bash`. Rules live under `permissions` in `config.json` and use `tool` or `tool:target` keys, where the target is the bash command or file path. Add an explicit `ask` or `deny` rule to restore prompts or block a tool in Build mode:
 
 ```json
 {
@@ -216,7 +216,7 @@ Project notes are loaded from `AGENTS.md` in the directory where you launch `jok
 }
 ```
 
-- Actions are `allow`, `ask`, or `deny`.
+- Actions are `allow`, `ask`, or `deny`; explicit rules override mode defaults.
 - In the TUI, the approval prompt shows selectable choices: `Allow once`, `Always allow`, and `Deny`. `Always allow` saves an `allow` rule for that exact tool/target.
 - Headless `jokod run` shows numbered choices (`1` allow once, `2` always allow, `3` deny) when approval is needed. `--auto` approves remaining asks, while explicit `deny` rules still block.
 - `--allow` and `--deny` override rules for one run without saving. Use `jokod permissions` to inspect saved rules or `jokod permissions allow|deny|ask <tool[:target]>` to change them. Exact `tool:target` rules take precedence over tool rules, and `*` is the global fallback.

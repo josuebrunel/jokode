@@ -290,9 +290,16 @@ func (a *Agent) permissionAction(tool, target string) string {
 		return action
 	}
 	if a.store != nil {
-		return a.store.PermissionRule(tool, target)
+		if action, ok := a.store.LookupPermissionRule(tool, target); ok {
+			return action
+		}
 	}
-	return "ask"
+	// Build mode is autonomous by default; plan mode stays cautious and asks
+	// before running shell commands.
+	if !a.planMode && (tool == "write" || tool == "edit" || tool == "bash") {
+		return permissions.Allow
+	}
+	return permissions.Ask
 }
 
 // call runs one tool call, asking the user first if it can change things.

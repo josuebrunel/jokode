@@ -10,15 +10,20 @@ import (
 // PermissionRule returns the configured action (allow, ask or deny) for a tool
 // call target.
 func (s *SessionStore) PermissionRule(tool, target string) string {
-	s.cfgMu.Lock()
-	defer s.cfgMu.Unlock()
-	if s.cfg == nil {
-		return permissions.Ask
-	}
-	if action, ok := permissions.Lookup(s.cfg.Permissions, tool, target); ok {
+	if action, ok := s.LookupPermissionRule(tool, target); ok {
 		return action
 	}
 	return permissions.Ask
+}
+
+// LookupPermissionRule reports whether an explicit rule exists for a target.
+func (s *SessionStore) LookupPermissionRule(tool, target string) (string, bool) {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if s.cfg == nil {
+		return "", false
+	}
+	return permissions.Lookup(s.cfg.Permissions, tool, target)
 }
 
 // PermissionRules returns a copy of all configured permission rules.

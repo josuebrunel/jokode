@@ -119,7 +119,7 @@ func TestAgentCallPlanModeBashAsksApproval(t *testing.T) {
 	}
 }
 
-func TestAgentCallBuildModeAsksApprovalAndWrites(t *testing.T) {
+func TestAgentCallBuildModeAllowsByDefault(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "note.txt")
 	root, err := os.OpenRoot(dir)
@@ -139,8 +139,8 @@ func TestAgentCallBuildModeAsksApprovalAndWrites(t *testing.T) {
 		},
 	}
 	out := agent.call(context.Background(), testToolCall("write", `{"path":"note.txt","content":"new"}`))
-	if !approved {
-		t.Error("build mode write should ask for approval")
+	if approved {
+		t.Error("build mode write should be allowed without approval by default")
 	}
 	if out != "written" {
 		t.Errorf("build mode write output = %q", out)
@@ -151,5 +151,68 @@ func TestAgentCallBuildModeAsksApprovalAndWrites(t *testing.T) {
 	}
 	if string(got) != "new" {
 		t.Errorf("file content = %q", got)
+	}
+}
+
+func TestAgentCallBuildModeExplicitAskStillPrompts(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	defer root.Close()
+
+	approved := false
+	agent := &Agent{
+		root:                root,
+		permissionOverrides: map[string]string{"write": "ask"},
+		send: func(msg tea.Msg) {
+			if approval, ok := msg.(approvalMsg); ok {
+				approved = true
+				approval.reply <- true
+			}
+		},
+	}
+	out := agent.call(context.Background(), testToolCall("write", `{"path":"note.txt","content":"new"}`))
+	if !approved {
+		t.Error("explicit ask rule should prompt in build mode")
+	}
+	if out != "written" {
+		t.Errorf("write output = %q", out)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "new" {
+		t.Errorf("file content = %q", got)
+	}
+}
+
+func TestAgentCallBuildModeBashAllowedByDefault(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	defer root.Close()
+
+	asked := false
+	agent := &Agent{
+		root: root,
+		send: func(msg tea.Msg) {
+			if approval, ok := msg.(approvalMsg); ok {
+				asked = true
+				approval.reply <- true
+			}
+		},
+	}
+	out := agent.call(context.Background(), testToolCall("bash", `{"command":"echo hi"}`))
+	if asked {
+		t.Error("build mode bash should not ask by default")
+	}
+	if !strings.Contains(out, "hi") {
+		t.Errorf("bash output = %q", out)
 	}
 }

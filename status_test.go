@@ -90,7 +90,8 @@ func TestBashCallSendsStartStatusAfterApproval(t *testing.T) {
 
 	var msgs []tea.Msg
 	agent := &Agent{
-		root: root,
+		root:                root,
+		permissionOverrides: map[string]string{"bash": "ask"},
 		send: func(msg tea.Msg) {
 			msgs = append(msgs, msg)
 			if approval, ok := msg.(approvalMsg); ok {
