@@ -21,6 +21,7 @@ func TestSelectPickerModelPromptsForAPIKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newModelPicker: %v", err)
 	}
+	picker.appendText("neon")
 	m.picker = picker
 	m.selectPickerModel()
 
@@ -34,7 +35,7 @@ func TestSelectPickerModelPromptsForAPIKey(t *testing.T) {
 		t.Errorf("key prompt choice = %+v variant %q", m.keyPrompt.choice, m.keyPrompt.variant)
 	}
 	cfg := readConfigJSON(t, store.ConfigPath())
-	if cfg.Provider != "openai" || cfg.Model != "gpt-4o" || cfg.Providers["google"].APIKey != "" {
+	if cfg.Provider != "openai" || cfg.Model != "gpt-6.3-astra" || cfg.Providers["google"].APIKey != "" {
 		t.Errorf("selection should wait for key before saving: provider=%q model=%q key=%q",
 			cfg.Provider, cfg.Model, cfg.Providers["google"].APIKey)
 	}
@@ -61,13 +62,13 @@ func TestSelectPickerModelPromptsForAPIKey(t *testing.T) {
 		t.Fatalf("key prompt should close after save, err=%q", m.keyPrompt.err)
 	}
 	cfg = readConfigJSON(t, store.ConfigPath())
-	if cfg.Provider != "google" || cfg.Model != "gemini-2.5-flash" || cfg.Variant != "high" {
+	if cfg.Provider != "google" || cfg.Model != "gemini-4-neon" || cfg.Variant != "high" {
 		t.Errorf("saved selection = provider %q model %q variant %q", cfg.Provider, cfg.Model, cfg.Variant)
 	}
 	if cfg.Providers["google"].APIKey != "gemini-secret" {
 		t.Errorf("saved google key = %q", cfg.Providers["google"].APIKey)
 	}
-	if agent.provider != "google" || agent.model != "gemini-2.5-flash" || agent.effort != "high" || agent.key != "gemini-secret" {
+	if agent.provider != "google" || agent.model != "gemini-4-neon" || agent.effort != "high" || agent.key != "gemini-secret" {
 		t.Errorf("agent state = provider %q model %q effort %q key %q",
 			agent.provider, agent.model, agent.effort, agent.key)
 	}
@@ -103,7 +104,7 @@ func TestKeyPromptCancelDoesNotPersist(t *testing.T) {
 		t.Error("esc should close key prompt")
 	}
 	cfg := readConfigJSON(t, store.ConfigPath())
-	if cfg.Provider != "openai" || cfg.Model != "gpt-4o" || cfg.Providers["deepseek"].APIKey != "" {
+	if cfg.Provider != "openai" || cfg.Model != "gpt-6.3-astra" || cfg.Providers["deepseek"].APIKey != "" {
 		t.Errorf("cancelled prompt should not change config: provider=%q model=%q key=%q",
 			cfg.Provider, cfg.Model, cfg.Providers["deepseek"].APIKey)
 	}

@@ -550,6 +550,18 @@ func (m *model) showSessionList() tea.Cmd {
 	return nil
 }
 
+func (m *model) applySession(session *Session) {
+	applySessionToAgent(m.agent, session)
+	m.usage = usageMsg{}
+	m.sessionUsage.prompt = session.PromptTokens
+	m.sessionUsage.cached = session.CachedTokens
+	m.sessionUsage.output = session.OutputTokens
+	m.sessionUsage.total = session.PromptTokens + session.OutputTokens
+	m.title = session.Title
+	m.showSessions = false
+	m.blocks = []block{}
+}
+
 func (m *model) resumeSession(id string) tea.Cmd {
 	if m.store == nil {
 		m.add("warn", "Session store not available")
@@ -560,21 +572,7 @@ func (m *model) resumeSession(id string) tea.Cmd {
 		m.add("warn", fmt.Sprintf("Failed to load session: %v", err))
 		return nil
 	}
-	// Restore agent state
-	m.agent.history = session.Messages
-	m.agent.sessionID = session.ID
-	m.agent.title = session.Title
-	m.agent.sessionPromptTokens = session.PromptTokens
-	m.agent.sessionCachedTokens = session.CachedTokens
-	m.agent.sessionOutputTokens = session.OutputTokens
-	m.usage = usageMsg{}
-	m.sessionUsage.prompt = session.PromptTokens
-	m.sessionUsage.cached = session.CachedTokens
-	m.sessionUsage.output = session.OutputTokens
-	m.sessionUsage.total = session.PromptTokens + session.OutputTokens
-	m.title = session.Title
-	m.showSessions = false
-	m.blocks = []block{}
+	m.applySession(session)
 	m.add("meta", fmt.Sprintf("Resumed session %s (%s)", id, session.Title))
 	m.render()
 	return nil

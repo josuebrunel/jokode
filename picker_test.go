@@ -33,9 +33,9 @@ func TestModelPickerSearchAndProviderFilter(t *testing.T) {
 			t.Errorf("unexpected match for deepseek: %+v", c)
 		}
 	}
-	p.appendText(" reasoner")
-	if len(p.items) != 1 || p.items[0].Model != "deepseek-reasoner" {
-		t.Errorf("multi-term search = %+v, want deepseek-reasoner", p.items)
+	p.appendText(" pro")
+	if len(p.items) != 1 || p.items[0].Model != "deepseek-v4-pro" {
+		t.Errorf("multi-term search = %+v, want deepseek-v4-pro", p.items)
 	}
 	p.backspace()
 	p.clearQuery()
@@ -52,9 +52,9 @@ func TestModelPickerSearchAndProviderFilter(t *testing.T) {
 			t.Errorf("provider filter leaked %q", c.Provider)
 		}
 	}
-	google.appendText("flash")
-	if len(google.items) != 1 || google.items[0].Model != "gemini-2.5-flash" {
-		t.Errorf("google flash filter = %+v", google.items)
+	google.appendText("neon")
+	if len(google.items) != 1 || google.items[0].Model != "gemini-4-neon" {
+		t.Errorf("google neon filter = %+v", google.items)
 	}
 	google.appendText("zzz")
 	if len(google.items) != 0 {
@@ -133,19 +133,19 @@ func TestApplyModelChoiceUpdatesAgentAndConfig(t *testing.T) {
 	choice := modelChoice{
 		Provider:      "google",
 		ProviderLabel: "Google",
-		Model:         "gemini-2.5-flash",
+		Model:         "gemini-4-neon",
 	}
 	if err := applyModelChoice(store, agent, choice, "high"); err != nil {
 		t.Fatalf("applyModelChoice: %v", err)
 	}
-	if agent.provider != "google" || agent.model != "gemini-2.5-flash" || agent.effort != "high" {
+	if agent.provider != "google" || agent.model != "gemini-4-neon" || agent.effort != "high" {
 		t.Errorf("agent state = provider %q model %q effort %q", agent.provider, agent.model, agent.effort)
 	}
 	if !strings.HasPrefix(agent.baseURL, "https://generativelanguage.googleapis.com") {
 		t.Errorf("agent baseURL = %q", agent.baseURL)
 	}
 	cfg := readConfigJSON(t, store.ConfigPath())
-	if cfg.Provider != "google" || cfg.Model != "gemini-2.5-flash" || cfg.Variant != "high" {
+	if cfg.Provider != "google" || cfg.Model != "gemini-4-neon" || cfg.Variant != "high" {
 		t.Errorf("saved config = provider %q model %q variant %q", cfg.Provider, cfg.Model, cfg.Variant)
 	}
 
@@ -154,7 +154,7 @@ func TestApplyModelChoiceUpdatesAgentAndConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveConfig: %v", err)
 	}
-	if rc.Provider.Name != "google" || rc.Model != "gemini-2.5-flash" || rc.Variant != "high" || rc.APIKey != "gemini-test" {
+	if rc.Provider.Name != "google" || rc.Model != "gemini-4-neon" || rc.Variant != "high" || rc.APIKey != "gemini-test" {
 		t.Errorf("resolved = %+v", rc)
 	}
 }

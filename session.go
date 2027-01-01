@@ -42,6 +42,14 @@ func NewSessionStore() (*SessionStore, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := initCatalogSchema(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := syncCatalog(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	cfg, created, err := loadConfig(db)
 	if err != nil {
 		db.Close()

@@ -19,8 +19,35 @@ type Provider struct {
 	APIKey       string   `json:"api_key"`
 	Protocol     string   `json:"protocol"`
 	DefaultModel string   `json:"default_model"`
-	Models       []string `json:"models"`
+	Models       []string `json:"models,omitempty"`
 	Enabled      bool     `json:"enabled"`
+	enabledSet   bool
+}
+
+func (p *Provider) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		BaseURL      string   `json:"base_url"`
+		APIKeyEnv    string   `json:"api_key_env"`
+		APIKey       string   `json:"api_key"`
+		Protocol     string   `json:"protocol"`
+		DefaultModel string   `json:"default_model"`
+		Models       []string `json:"models"`
+		Enabled      *bool    `json:"enabled"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	p.BaseURL = raw.BaseURL
+	p.APIKeyEnv = raw.APIKeyEnv
+	p.APIKey = raw.APIKey
+	p.Protocol = raw.Protocol
+	p.DefaultModel = raw.DefaultModel
+	p.Models = raw.Models
+	if raw.Enabled != nil {
+		p.Enabled = *raw.Enabled
+		p.enabledSet = true
+	}
+	return nil
 }
 
 type FavoriteModel struct {
@@ -53,67 +80,6 @@ type RuntimeOverrides struct {
 	Model    string
 	Variant  string
 	BaseURL  string
-}
-
-var defaultProviders = []Provider{
-	{
-		Name:         "openai",
-		BaseURL:      "https://api.openai.com/v1",
-		APIKeyEnv:    "OPENAI_API_KEY",
-		Protocol:     "openai",
-		DefaultModel: "gpt-4o",
-		Models:       []string{"gpt-4o", "gpt-4o-mini", "gpt-4.1", "o3-mini"},
-		Enabled:      true,
-	},
-	{
-		Name:         "claude",
-		BaseURL:      "https://api.anthropic.com/v1",
-		APIKeyEnv:    "ANTHROPIC_API_KEY",
-		Protocol:     "openai",
-		DefaultModel: "claude-sonnet-4-5",
-		Models:       []string{"claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"},
-		Enabled:      true,
-	},
-	{
-		Name:         "google",
-		BaseURL:      "https://generativelanguage.googleapis.com/v1beta/openai",
-		APIKeyEnv:    "GEMINI_API_KEY",
-		Protocol:     "openai",
-		DefaultModel: "gemini-2.5-pro",
-		Models:       []string{"gemini-2.5-pro", "gemini-2.5-flash"},
-		Enabled:      true,
-	},
-	{
-		Name:         "deepseek",
-		BaseURL:      "https://api.deepseek.com/v1",
-		APIKeyEnv:    "DEEPSEEK_API_KEY",
-		Protocol:     "openai",
-		DefaultModel: "deepseek-chat",
-		Models:       []string{"deepseek-chat", "deepseek-reasoner"},
-		Enabled:      true,
-	},
-	{
-		Name:         "opencode",
-		BaseURL:      "https://opencode.ai/zen/v1",
-		APIKeyEnv:    "OPENCODE_API_KEY",
-		Protocol:     "openai",
-		DefaultModel: "qwen3-coder",
-		Models:       []string{"qwen3-coder", "kimi-k2", "grok-code"},
-		Enabled:      true,
-	},
-	{
-		Name:         "nvidia",
-		BaseURL:      "https://integrate.api.nvidia.com/v1",
-		APIKeyEnv:    "NVIDIA_API_KEY",
-		Protocol:     "openai",
-		DefaultModel: "meta/llama-3.3-70b-instruct",
-		Models: []string{
-			"meta/llama-3.3-70b-instruct",
-			"deepseek-ai/deepseek-r1",
-			"qwen/qwen2.5-coder-32b-instruct",
-		},
-		Enabled: true,
-	},
 }
 
 func jokodDir() (string, error) {
@@ -215,7 +181,46 @@ func isLegacyMCPConfig(data []byte) bool {
 	return true
 }
 
-func seedDefaults(cfg *Config) bool {
+func importConfigToCatalog(db *sql.DB, cfg *Config) (bool, error) {
+	changed := false
+	for name, p := range cfg.Providers {
+		if p == nil {
+			continue
+		}
+		name = strings.ToLower(strings.TrimSpace(name))
+		if name == "" {
+			continue
+		}
+		if p.Name != name {
+			p.Name = name
+			changed = true
+		}
+		if err := insertCatalogProvider(db, p, "custom"); err != nil {
+			return changed, err
+		}
+		for _, model := range p.Models {
+			model = strings.TrimSpace(model)
+			if model == "" {
+				continue
+			}
+			if err := insertCustomModel(db, name, model); err != nil {
+				return changed, err
+			}
+		}
+		if len(p.Models) > 0 {
+			p.Models = nil
+			changed = true
+		}
+	}
+	if cfg.Provider != "" && cfg.Model != "" {
+		if err := insertCustomModel(db, cfg.Provider, cfg.Model); err != nil {
+			return changed, err
+		}
+	}
+	return changed, nil
+}
+
+func seedDefaults(cfg *Config, db *sql.DB) (bool, error) {
 	changed := false
 	if cfg.Providers == nil {
 		cfg.Providers = make(map[string]*Provider)
@@ -229,35 +234,76 @@ func seedDefaults(cfg *Config) bool {
 		cfg.Favorites = []FavoriteModel{}
 		changed = true
 	}
-	for _, d := range defaultProviders {
-		p, ok := cfg.Providers[d.Name]
+	imported, err := importConfigToCatalog(db, cfg)
+	if err != nil {
+		return false, err
+	}
+	if imported {
+		changed = true
+	}
+	providers, err := catalogProviders(db)
+	if err != nil {
+		return false, err
+	}
+	for _, d := range providers {
+		p, ok := cfg.Providers[d.ID]
 		if !ok || p == nil {
-			cfg.Providers[d.Name] = cloneProvider(d)
+			cfg.Providers[d.ID] = &Provider{
+				Name:         d.ID,
+				BaseURL:      d.BaseURL,
+				APIKeyEnv:    d.APIKeyEnv,
+				Protocol:     d.Protocol,
+				DefaultModel: d.DefaultModel,
+				Enabled:      d.Enabled,
+				enabledSet:   true,
+			}
 			changed = true
 			continue
 		}
-		if p.Name != d.Name {
-			p.Name = d.Name
+		if p.Name != d.ID {
+			p.Name = d.ID
 			changed = true
 		}
-		if p.BaseURL == "" {
-			p.BaseURL = d.BaseURL
-			changed = true
+		// Built-in provider metadata lives in the catalog. Keep the user's
+		// API key and enabled preference in config.json.
+		if d.Source == "builtin" {
+			if p.BaseURL != d.BaseURL && d.BaseURL != "" {
+				p.BaseURL = d.BaseURL
+				changed = true
+			}
+			if p.APIKeyEnv != d.APIKeyEnv && d.APIKeyEnv != "" {
+				p.APIKeyEnv = d.APIKeyEnv
+				changed = true
+			}
+			if p.Protocol != d.Protocol && d.Protocol != "" {
+				p.Protocol = d.Protocol
+				changed = true
+			}
+			if p.DefaultModel != d.DefaultModel && d.DefaultModel != "" {
+				p.DefaultModel = d.DefaultModel
+				changed = true
+			}
+		} else {
+			if p.BaseURL == "" {
+				p.BaseURL = d.BaseURL
+				changed = true
+			}
+			if p.APIKeyEnv == "" {
+				p.APIKeyEnv = d.APIKeyEnv
+				changed = true
+			}
+			if p.Protocol == "" {
+				p.Protocol = d.Protocol
+				changed = true
+			}
+			if p.DefaultModel == "" {
+				p.DefaultModel = d.DefaultModel
+				changed = true
+			}
 		}
-		if p.APIKeyEnv == "" {
-			p.APIKeyEnv = d.APIKeyEnv
-			changed = true
-		}
-		if p.Protocol == "" {
-			p.Protocol = d.Protocol
-			changed = true
-		}
-		if p.DefaultModel == "" {
-			p.DefaultModel = d.DefaultModel
-			changed = true
-		}
-		if len(p.Models) == 0 {
-			p.Models = append([]string(nil), d.Models...)
+		if !p.enabledSet {
+			p.Enabled = d.Enabled
+			p.enabledSet = true
 			changed = true
 		}
 	}
@@ -275,7 +321,7 @@ func seedDefaults(cfg *Config) bool {
 		changed = true
 	}
 	if cfg.Provider == "" {
-		cfg.Provider = cfg.DefaultProvider
+		cfg.Provider = strings.ToLower(strings.TrimSpace(cfg.DefaultProvider))
 		if _, ok := cfg.Providers[cfg.Provider]; !ok {
 			cfg.Provider = defaultProviderName
 		}
@@ -291,7 +337,7 @@ func seedDefaults(cfg *Config) bool {
 			changed = true
 		}
 	}
-	return changed
+	return changed, nil
 }
 
 func migrateLegacyMCPConfig(path string, data []byte) (*Config, error) {
@@ -566,7 +612,11 @@ func loadConfig(db *sql.DB) (*Config, bool, error) {
 	if sqlImported {
 		dirty = true
 	}
-	if seedDefaults(cfg) {
+	seeded, err := seedDefaults(cfg, db)
+	if err != nil {
+		return nil, false, err
+	}
+	if seeded {
 		dirty = true
 	}
 
@@ -661,13 +711,10 @@ func (s *SessionStore) ListProviders() ([]Provider, error) {
 }
 
 func (s *SessionStore) ListModels(providerName string) ([]string, error) {
-	p, err := s.GetProvider(providerName)
-	if err != nil {
+	if _, err := s.GetProvider(providerName); err != nil {
 		return nil, err
 	}
-	models := append([]string(nil), p.Models...)
-	sort.Strings(models)
-	return models, nil
+	return catalogModelIDs(s.db, providerName)
 }
 
 func (s *SessionStore) ActiveProviderName() (string, error) {

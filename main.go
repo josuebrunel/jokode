@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -605,39 +604,54 @@ func truncateStr(s string, n int) string {
 
 // ---------------------------------------------------------------- main
 
-func run(overrides RuntimeOverrides) error {
-	// Create session store and load config.json (seeding default providers if needed)
-	store, err := NewSessionStore()
-	if err != nil {
-		return fmt.Errorf("session store: %w", err)
-	}
-	defer store.Close()
+func newAgentSessionID() string {
+	return fmt.Sprintf("%d", time.Now().UnixNano())
+}
 
+func resolveSession(store *SessionStore, sessionID string, continueLast bool) (*Session, error) {
+	if sessionID != "" {
+		return store.LoadSession(sessionID)
+	}
+	if continueLast {
+		sessions, err := store.ListSessions(1)
+		if err != nil {
+			return nil, err
+		}
+		if len(sessions) == 0 {
+			return nil, nil
+		}
+		return store.LoadSession(sessions[0].ID)
+	}
+	return nil, nil
+}
+
+func applySessionToAgent(agent *Agent, session *Session) {
+	agent.history = session.Messages
+	agent.sessionID = session.ID
+	agent.title = session.Title
+	agent.sessionPromptTokens = session.PromptTokens
+	agent.sessionCachedTokens = session.CachedTokens
+	agent.sessionOutputTokens = session.OutputTokens
+}
+
+func prepareRuntime(store *SessionStore, overrides RuntimeOverrides) (*Agent, *os.Root, error) {
 	cfg, err := store.ResolveConfigWithOverrides(overrides)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-
 	root, err := os.OpenRoot(".")
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	defer root.Close()
-
 	limit, _ := strconv.Atoi(os.Getenv("CONTEXT"))
 	if limit <= 0 {
 		limit = 128_000
 	}
-
 	agentsMD := loadAgentsMD(root, store.DefaultAgentsMD())
 	systemPrompt := "You are a concise coding agent. Read files before editing them. Use the tools to do the work."
 	if agentsMD != "" {
 		systemPrompt += "\n\nProject notes (AGENTS.md):\n" + agentsMD
 	}
-
-	// Generate session ID
-	sessionID := fmt.Sprintf("%d", time.Now().UnixNano())
-
 	agent := &Agent{
 		provider:     cfg.Provider.Name,
 		baseURL:      cfg.BaseURL,
@@ -648,28 +662,125 @@ func run(overrides RuntimeOverrides) error {
 		contextLimit: limit,
 		history:      []Message{{Role: "system", Content: systemPrompt}},
 		store:        store,
-		sessionID:    sessionID,
 	}
-	p := tea.NewProgram(newModel(agent))
+	return agent, root, nil
+}
+
+func saveAgentSession(store *SessionStore, agent *Agent, createdAt int64) error {
+	if len(agent.history) <= 1 { // More than just system prompt
+		return nil
+	}
+	return store.SaveSession(&Session{
+		ID:           agent.sessionID,
+		Title:        agent.title,
+		Model:        agent.model,
+		CreatedAt:    createdAt,
+		Messages:     agent.history,
+		PromptTokens: agent.sessionPromptTokens,
+		CachedTokens: agent.sessionCachedTokens,
+		OutputTokens: agent.sessionOutputTokens,
+	})
+}
+
+func runTUI(opts cliOptions) error {
+	store, err := NewSessionStore()
+	if err != nil {
+		return fmt.Errorf("session store: %w", err)
+	}
+	defer store.Close()
+
+	resumed, err := resolveSession(store, opts.sessionID, opts.continueLast)
+	if err != nil {
+		return err
+	}
+	agent, root, err := prepareRuntime(store, opts.overrides)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	agent.sessionID = newAgentSessionID()
+	m := newModel(agent)
+	if resumed != nil {
+		m.applySession(resumed)
+		m.add("meta", fmt.Sprintf("Resumed session %s (%s)", resumed.ID, resumed.Title))
+		m.render()
+	}
+	p := tea.NewProgram(m)
 	agent.send = p.Send
 	_, err = p.Run()
 
-	// Save session on exit
-	if len(agent.history) > 1 { // More than just system prompt
-		session := &Session{
-			ID:           sessionID,
-			Title:        agent.title,
-			Model:        agent.model,
-			CreatedAt:    time.Now().Unix(),
-			Messages:     agent.history,
-			PromptTokens: agent.sessionPromptTokens,
-			CachedTokens: agent.sessionCachedTokens,
-			OutputTokens: agent.sessionOutputTokens,
-		}
-		store.SaveSession(session)
+	createdAt := int64(0)
+	if resumed != nil {
+		createdAt = resumed.CreatedAt
+	}
+	if saveErr := saveAgentSession(store, agent, createdAt); saveErr != nil && err == nil {
+		err = saveErr
+	}
+	return err
+}
+
+func runHeadless(opts cliOptions, stdout, stderr io.Writer, stdin io.Reader) error {
+	store, err := NewSessionStore()
+	if err != nil {
+		return fmt.Errorf("session store: %w", err)
+	}
+	defer store.Close()
+
+	resumed, err := resolveSession(store, opts.sessionID, opts.continueLast)
+	if err != nil {
+		return err
+	}
+	agent, root, err := prepareRuntime(store, opts.overrides)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	agent.sessionID = newAgentSessionID()
+	createdAt := int64(0)
+	if resumed != nil {
+		applySessionToAgent(agent, resumed)
+		createdAt = resumed.CreatedAt
+	}
+	if agent.title == "" {
+		agent.title = clean(opts.runMessage)
 	}
 
-	return err
+	var runErr error
+	reader := bufio.NewReader(stdin)
+	agent.send = func(msg tea.Msg) {
+		switch m := msg.(type) {
+		case deltaMsg:
+			fmt.Fprint(stdout, string(m))
+		case toolMsg:
+			fmt.Fprintf(stderr, "\n[tool] %s\n", string(m))
+		case thoughtMsg:
+			fmt.Fprintln(stderr, "[thinking]")
+		case approvalMsg:
+			if opts.autoApprove {
+				m.reply <- true
+				return
+			}
+			fmt.Fprintln(stderr, m.prompt)
+			fmt.Fprint(stderr, "Allow this? [y/n] ")
+			line, _ := reader.ReadString('\n')
+			ans := strings.ToLower(strings.TrimSpace(line))
+			m.reply <- ans == "y" || ans == "yes"
+		case doneMsg:
+			if m.err != nil {
+				runErr = m.err
+			}
+		}
+	}
+
+	agent.Run(context.Background(), opts.runMessage, false)
+	fmt.Fprintln(stdout)
+	saveErr := saveAgentSession(store, agent, createdAt)
+	if runErr != nil {
+		return runErr
+	}
+	return saveErr
 }
 
 func runInit() error {
@@ -713,50 +824,29 @@ func runInit() error {
 	return nil
 }
 
-type cliOptions struct {
-	init      bool
-	overrides RuntimeOverrides
-}
-
-func parseArgs(args []string) (cliOptions, error) {
-	var opts cliOptions
-	if len(args) == 1 && args[0] == "init" {
-		opts.init = true
-		return opts, nil
-	}
-	fs := flag.NewFlagSet("jokod", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	var initFlag bool
-	fs.BoolVar(&initFlag, "init", false, "initialize config and database")
-	fs.StringVar(&opts.overrides.Provider, "provider", "", "provider for this run (not saved)")
-	fs.StringVar(&opts.overrides.Model, "model", "", "model for this run (not saved)")
-	fs.StringVar(&opts.overrides.Variant, "variant", "", "reasoning variant for this run (not saved)")
-	fs.StringVar(&opts.overrides.BaseURL, "base-url", "", "API base URL for this run (not saved)")
-	if err := fs.Parse(args); err != nil {
-		return opts, err
-	}
-	if fs.NArg() > 0 {
-		return opts, fmt.Errorf("unexpected argument: %s", fs.Arg(0))
-	}
-	opts.init = initFlag
-	return opts, nil
-}
-
 func main() {
 	opts, err := parseArgs(os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "jokod:", err)
 		os.Exit(2)
 	}
-	if opts.init {
-		if err := runInit(); err != nil {
-			fmt.Fprintln(os.Stderr, "jokod:", err)
-			os.Exit(1)
-		}
-		return
+	var runErr error
+	switch opts.command {
+	case cmdInit:
+		runErr = runInit()
+	case cmdSessions:
+		runErr = runSessions(opts.limit)
+	case cmdModels:
+		runErr = runModels(opts.modelsProvider)
+	case cmdSync:
+		runErr = runSyncModels(opts.syncSource)
+	case cmdRun:
+		runErr = runHeadless(opts, os.Stdout, os.Stderr, os.Stdin)
+	default:
+		runErr = runTUI(opts)
 	}
-	if err := run(opts.overrides); err != nil {
-		fmt.Fprintln(os.Stderr, "jokod:", err)
+	if runErr != nil {
+		fmt.Fprintln(os.Stderr, "jokod:", runErr)
 		os.Exit(1)
 	}
 }

@@ -60,23 +60,26 @@ func TestConfigSeedsProvidersAndResolves(t *testing.T) {
 	}
 
 	cfg := readConfigJSON(t, path)
-	for _, name := range []string{"google", "openai", "claude", "nvidia", "deepseek", "opencode"} {
+	for _, name := range []string{"google", "openai", "claude", "nvidia", "deepseek", "opencode", "openrouter", "groq", "mistral", "xai"} {
 		p, ok := cfg.Providers[name]
 		if !ok || p == nil {
 			t.Errorf("default provider %q missing from config.json", name)
 			continue
 		}
-		if p.BaseURL == "" || p.DefaultModel == "" || len(p.Models) == 0 || p.APIKeyEnv == "" {
-			t.Errorf("provider %q has incomplete defaults: %+v", name, *p)
+		if p.BaseURL == "" || p.DefaultModel == "" || p.APIKeyEnv == "" {
+			t.Errorf("provider %q has incomplete metadata: %+v", name, *p)
+		}
+		if len(p.Models) != 0 {
+			t.Errorf("provider %q model list should live in the database, got %v", name, p.Models)
 		}
 		if !p.Enabled {
 			t.Errorf("provider %q should be enabled by default", name)
 		}
 	}
-	if cfg.Provider != "openai" || cfg.Model != "gpt-4o" {
+	if cfg.Provider != "openai" || cfg.Model != "gpt-6.3-astra" {
 		t.Errorf("defaults = provider %q model %q", cfg.Provider, cfg.Model)
 	}
-	if cfg.DefaultProvider != "openai" || cfg.DefaultModel != "gpt-4o" {
+	if cfg.DefaultProvider != "openai" || cfg.DefaultModel != "gpt-6.3-astra" {
 		t.Errorf("default fields = %q %q", cfg.DefaultProvider, cfg.DefaultModel)
 	}
 
@@ -84,7 +87,7 @@ func TestConfigSeedsProvidersAndResolves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListProviders: %v", err)
 	}
-	wantNames := []string{"claude", "deepseek", "google", "nvidia", "openai", "opencode"}
+	wantNames := []string{"claude", "deepseek", "google", "groq", "mistral", "nvidia", "openai", "opencode", "openrouter", "xai"}
 	if len(providers) != len(wantNames) {
 		t.Fatalf("got %d providers, want %d", len(providers), len(wantNames))
 	}
@@ -110,7 +113,7 @@ func TestConfigSeedsProvidersAndResolves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveConfig: %v", err)
 	}
-	if rc.Provider.Name != "openai" || rc.Model != "gpt-4o" || rc.APIKey != "sk-test" {
+	if rc.Provider.Name != "openai" || rc.Model != "gpt-6.3-astra" || rc.APIKey != "sk-test" {
 		t.Errorf("resolved wrong config: %+v", rc)
 	}
 	if rc.BaseURL != "https://api.openai.com/v1" {
@@ -120,14 +123,14 @@ func TestConfigSeedsProvidersAndResolves(t *testing.T) {
 	if err := store.SetActiveProvider("claude"); err != nil {
 		t.Fatalf("SetActiveProvider: %v", err)
 	}
-	if err := store.SetModel("claude-opus-4-1"); err != nil {
+	if err := store.SetModel("claude-opus-5-5"); err != nil {
 		t.Fatalf("SetModel: %v", err)
 	}
 	if err := store.SetVariant("high"); err != nil {
 		t.Fatalf("SetVariant: %v", err)
 	}
 	cfg = readConfigJSON(t, path)
-	if cfg.Provider != "claude" || cfg.Model != "claude-opus-4-1" || cfg.Variant != "high" {
+	if cfg.Provider != "claude" || cfg.Model != "claude-opus-5-5" || cfg.Variant != "high" {
 		t.Errorf("persisted config = provider %q model %q variant %q", cfg.Provider, cfg.Model, cfg.Variant)
 	}
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
@@ -139,14 +142,14 @@ func TestConfigSeedsProvidersAndResolves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveConfig claude: %v", err)
 	}
-	if rc.Provider.Name != "claude" || rc.Model != "claude-opus-4-1" || rc.Variant != "high" {
+	if rc.Provider.Name != "claude" || rc.Model != "claude-opus-5-5" || rc.Variant != "high" {
 		t.Errorf("got provider=%q model=%q variant=%q", rc.Provider.Name, rc.Model, rc.Variant)
 	}
 	if !strings.HasPrefix(rc.BaseURL, "https://api.anthropic.com/v1") {
 		t.Errorf("baseURL = %q", rc.BaseURL)
 	}
 
-	t.Setenv("MODEL", "claude-haiku-4-5")
+	t.Setenv("MODEL", "claude-haiku-5-5")
 	t.Setenv("VARIANT", "low")
 	t.Setenv("ANTHROPIC_API_KEY", "")
 	if _, err := store.ResolveConfig(); err == nil || !strings.Contains(err.Error(), "ANTHROPIC_API_KEY") {
@@ -157,7 +160,7 @@ func TestConfigSeedsProvidersAndResolves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveConfig with env fallbacks: %v", err)
 	}
-	if rc.Model != "claude-opus-4-1" || rc.Variant != "high" {
+	if rc.Model != "claude-opus-5-5" || rc.Variant != "high" {
 		t.Errorf("config should win over env: model=%q variant=%q", rc.Model, rc.Variant)
 	}
 
@@ -170,7 +173,7 @@ func TestConfigSeedsProvidersAndResolves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveConfig precedence: %v", err)
 	}
-	if rc.Provider.Name != "claude" || rc.Model != "claude-opus-4-1" || rc.Variant != "high" {
+	if rc.Provider.Name != "claude" || rc.Model != "claude-opus-5-5" || rc.Variant != "high" {
 		t.Errorf("env should not override config: provider=%q model=%q variant=%q", rc.Provider.Name, rc.Model, rc.Variant)
 	}
 	if !strings.HasPrefix(rc.BaseURL, "https://api.anthropic.com/v1") {
@@ -291,7 +294,7 @@ func TestRuntimeOverridesAreNotPersisted(t *testing.T) {
 	}
 
 	cfg := readConfigJSON(t, store.ConfigPath())
-	if cfg.Provider != "openai" || cfg.Model != "gpt-4o" || cfg.Variant != "" {
+	if cfg.Provider != "openai" || cfg.Model != "gpt-6.3-astra" || cfg.Variant != "" {
 		t.Errorf("overrides were persisted: provider %q model %q variant %q", cfg.Provider, cfg.Model, cfg.Variant)
 	}
 	if cfg.Providers["openai"].APIKey != "" {
@@ -302,25 +305,83 @@ func TestRuntimeOverridesAreNotPersisted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveConfig after overrides: %v", err)
 	}
-	if rc.Provider.Name != "openai" || rc.Model != "gpt-4o" {
+	if rc.Provider.Name != "openai" || rc.Model != "gpt-6.3-astra" {
 		t.Errorf("config changed after overrides: provider=%q model=%q", rc.Provider.Name, rc.Model)
 	}
 }
 
 func TestParseArgs(t *testing.T) {
 	opts, err := parseArgs(nil)
-	if err != nil || opts.init || opts.overrides != (RuntimeOverrides{}) {
+	if err != nil || opts.command != cmdTUI || opts.overrides != (RuntimeOverrides{}) {
 		t.Errorf("parseArgs(nil) = %+v, %v", opts, err)
 	}
 
-	opts, err = parseArgs([]string{"init"})
-	if err != nil || !opts.init {
-		t.Errorf("parseArgs(init) = %+v, %v", opts, err)
+	for _, args := range [][]string{{"init"}, {"--init"}} {
+		opts, err = parseArgs(args)
+		if err != nil || opts.command != cmdInit {
+			t.Errorf("parseArgs(%v) = %+v, %v", args, opts, err)
+		}
 	}
 
-	opts, err = parseArgs([]string{"--init"})
-	if err != nil || !opts.init {
-		t.Errorf("parseArgs(--init) = %+v, %v", opts, err)
+	opts, err = parseArgs([]string{"sessions", "-n", "5"})
+	if err != nil || opts.command != cmdSessions || opts.limit != 5 {
+		t.Errorf("parseArgs(sessions) = %+v, %v", opts, err)
+	}
+	opts, err = parseArgs([]string{"--sessions"})
+	if err != nil || opts.command != cmdSessions {
+		t.Errorf("parseArgs(--sessions) = %+v, %v", opts, err)
+	}
+
+	opts, err = parseArgs([]string{"models", "google"})
+	if err != nil || opts.command != cmdModels || opts.modelsProvider != "google" {
+		t.Errorf("parseArgs(models google) = %+v, %v", opts, err)
+	}
+	opts, err = parseArgs([]string{"--models"})
+	if err != nil || opts.command != cmdModels {
+		t.Errorf("parseArgs(--models) = %+v, %v", opts, err)
+	}
+
+	opts, err = parseArgs([]string{"sync", "/tmp/catalog.json"})
+	if err != nil || opts.command != cmdSync || opts.syncSource != "/tmp/catalog.json" {
+		t.Errorf("parseArgs(sync path) = %+v, %v", opts, err)
+	}
+	opts, err = parseArgs([]string{"sync", "--source", "https://example.test/catalog.json"})
+	if err != nil || opts.command != cmdSync || opts.syncSource != "https://example.test/catalog.json" {
+		t.Errorf("parseArgs(sync --source) = %+v, %v", opts, err)
+	}
+	opts, err = parseArgs([]string{"--sync"})
+	if err != nil || opts.command != cmdSync {
+		t.Errorf("parseArgs(--sync) = %+v, %v", opts, err)
+	}
+
+	opts, err = parseArgs([]string{"resume", "sess-1"})
+	if err != nil || opts.command != cmdTUI || opts.sessionID != "sess-1" {
+		t.Errorf("parseArgs(resume) = %+v, %v", opts, err)
+	}
+	opts, err = parseArgs([]string{"--resume", "sess-2"})
+	if err != nil || opts.command != cmdTUI || opts.sessionID != "sess-2" {
+		t.Errorf("parseArgs(--resume) = %+v, %v", opts, err)
+	}
+	opts, err = parseArgs([]string{"continue"})
+	if err != nil || opts.command != cmdTUI || !opts.continueLast {
+		t.Errorf("parseArgs(continue) = %+v, %v", opts, err)
+	}
+	opts, err = parseArgs([]string{"--continue"})
+	if err != nil || opts.command != cmdTUI || !opts.continueLast {
+		t.Errorf("parseArgs(--continue) = %+v, %v", opts, err)
+	}
+
+	opts, err = parseArgs([]string{"run", "fix", "the", "tests"})
+	if err != nil || opts.command != cmdRun || opts.runMessage != "fix the tests" {
+		t.Errorf("parseArgs(run) = %+v, %v", opts, err)
+	}
+	opts, err = parseArgs([]string{"--run", "hello", "--auto"})
+	if err != nil || opts.command != cmdRun || opts.runMessage != "hello" || !opts.autoApprove {
+		t.Errorf("parseArgs(--run) = %+v, %v", opts, err)
+	}
+	opts, err = parseArgs([]string{"run", "--session", "sess-3", "--continue", "next"})
+	if err == nil {
+		t.Errorf("expected continue+session error, got %+v", opts)
 	}
 
 	opts, err = parseArgs([]string{
@@ -342,11 +403,21 @@ func TestParseArgs(t *testing.T) {
 		t.Errorf("overrides = %+v, want %+v", opts.overrides, want)
 	}
 
-	if _, err := parseArgs([]string{"--unknown"}); err == nil {
-		t.Error("expected unknown flag error")
+	bad := [][]string{
+		{"--unknown"},
+		{"extra"},
+		{"resume"},
+		{"run"},
+		{"run", "--run", "one", "two"},
+		{"sync", "one", "two"},
+		{"resume", "one", "--continue"},
+		{"sessions", "--run", "hello"},
+		{"init", "--sync"},
 	}
-	if _, err := parseArgs([]string{"extra"}); err == nil {
-		t.Error("expected unexpected argument error")
+	for _, args := range bad {
+		if _, err := parseArgs(args); err == nil {
+			t.Errorf("parseArgs(%v) should fail", args)
+		}
 	}
 }
 
@@ -418,7 +489,26 @@ func TestConfigJSONHoldsSecretsModelsVariantAndMCP(t *testing.T) {
 	if len(cfg.Favorites) != 1 || cfg.Favorites[0].Provider != "openai" || cfg.Favorites[0].Model != "gpt-4.1" {
 		t.Errorf("favorites not preserved: %+v", cfg.Favorites)
 	}
-	for _, name := range []string{"claude", "deepseek", "google", "nvidia", "opencode"} {
+	if p := cfg.Providers["openai"]; p == nil || len(p.Models) != 0 {
+		t.Errorf("legacy model list should move to the database: %+v", p)
+	}
+	models, err := store.ListModels("openai")
+	if err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	for _, want := range []string{"gpt-4o", "gpt-4.1"} {
+		found := false
+		for _, model := range models {
+			if model == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("migrated model %q missing from database list", want)
+		}
+	}
+	for _, name := range []string{"claude", "deepseek", "google", "nvidia", "opencode", "openrouter", "groq", "mistral", "xai"} {
 		if _, ok := cfg.Providers[name]; !ok {
 			t.Errorf("missing seeded provider %q after loading existing config", name)
 		}
@@ -481,7 +571,7 @@ func TestMigrateLegacyMCPConfig(t *testing.T) {
 	if cfg.Provider != "openai" || cfg.Provider == "" {
 		t.Errorf("providers not seeded during legacy migration: %+v", cfg)
 	}
-	if len(cfg.Providers) < 6 {
+	if len(cfg.Providers) < len(embeddedCatalog.Providers) {
 		t.Errorf("expected default providers seeded, got %d", len(cfg.Providers))
 	}
 
@@ -570,15 +660,22 @@ func TestMigrateLegacySQLiteAndDotEnv(t *testing.T) {
 	defer store.Close()
 
 	cfg := readConfigJSON(t, store.ConfigPath())
-	if cfg.Provider != "deepseek" || cfg.Model != "deepseek-chat" {
-		t.Errorf("active provider/model = %q %q, want deepseek/deepseek-chat", cfg.Provider, cfg.Model)
+	if cfg.Provider != "deepseek" || cfg.Model != "deepseek-flash" {
+		t.Errorf("active provider/model = %q %q, want deepseek/deepseek-flash", cfg.Provider, cfg.Model)
 	}
 	dsp := cfg.Providers["deepseek"]
 	if dsp == nil || dsp.APIKey != "sk-ds" {
 		t.Errorf("deepseek key not migrated: %+v", dsp)
 	}
-	if dsp == nil || len(dsp.Models) != 2 {
-		t.Errorf("deepseek models not migrated: %+v", dsp)
+	if dsp == nil || len(dsp.Models) != 0 {
+		t.Errorf("legacy models should be moved to catalog tables: %+v", dsp)
+	}
+	models, err := store.ListModels("deepseek")
+	if err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	if !containsString(models, "deepseek-chat") || !containsString(models, "deepseek-reasoner") {
+		t.Errorf("legacy models not migrated to catalog: %v", models)
 	}
 	if _, ok := cfg.MCPServers["demo"]; !ok {
 		t.Errorf("mcp server not migrated: %+v", cfg.MCPServers)

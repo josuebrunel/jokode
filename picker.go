@@ -42,6 +42,14 @@ func providerLabel(name string) string {
 		return "OpenCode"
 	case "nvidia":
 		return "NVIDIA"
+	case "openrouter":
+		return "OpenRouter"
+	case "groq":
+		return "Groq"
+	case "mistral":
+		return "Mistral"
+	case "xai":
+		return "xAI"
 	default:
 		return name
 	}

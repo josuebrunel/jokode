@@ -42,16 +42,26 @@ go build -o jokod .
 #    (the file is chmod 600), or export the provider's env var, e.g.
 #    OPENAI_API_KEY=sk-...
 
-# 4. Run (defaults to provider openai, model gpt-4o)
+# 4. Run (defaults to provider openai, model gpt-6.3-astra)
 ./jokod
 
 # Optional: override provider, model, variant or base URL for one run (not saved)
-./jokod --provider deepseek --model deepseek-chat --variant high
+./jokod --provider deepseek --model deepseek-v4-pro --variant high
+
+# CLI helpers
+./jokod models                  # list available models as provider/model
+./jokod sessions                # list saved sessions
+./jokod resume <session-id>     # resume a session in the TUI
+./jokod continue                # continue the most recent session
+./jokod run "fix the tests"     # headless run; use --auto to approve tool calls
+./jokod sync                    # sync catalog.json from the repo into SQLite
 ```
 
 ## Features
 
-- **Multi-provider**: OpenAI, Claude, Google, Deepseek, OpenCode, and Nvidia via OpenAI-compatible endpoints
+- **Multi-provider**: OpenAI, Anthropic/Claude, Google, DeepSeek, OpenCode, NVIDIA, OpenRouter, Groq, Mistral, and xAI via OpenAI-compatible endpoints
+- **DB-backed model catalog**: Curated providers and recent models are embedded from `catalog.json`, stored in SQLite, and can be refreshed from the public repo with `jokod sync`
+- **CLI workflows**: List sessions, resume or continue sessions, list models, and run prompts headlessly with `--run`/`run` and `--auto`
 - **TUI**: Bubble Tea v2 with a transcript sidebar, token usage, and diff viewer
 - **Slim read tool**: Optional offset/limit (default 200 lines), numbered lines, remaining lines note
 - **Helpful edit errors**: Shows line numbers for zero/multiple matches
@@ -60,7 +70,7 @@ go build -o jokod .
 - **History pruning**: At 70% context, stubs old tool results then summarizes older turns
 - **Plan/Build modes**: Tab to switch; plan mode refuses write/edit, bash stays with approval
 - **Project notes**: Loads `AGENTS.md` at startup (4K cap), falling back to a built-in harness note or `default_agents_md` in `config.json`
-- **Single JSON config**: All settings, providers, secrets, MCP servers and favorites in `~/.jokod/config.json` (0600); env vars are fallbacks
+- **JSON config**: Secrets, active selections, MCP servers, favorites, and provider overrides live in `~/.jokod/config.json` (0600); env vars are fallbacks
 - **One-off CLI overrides**: `--provider`, `--model`, `--variant`, and `--base-url` for a single run without saving
 - **Model picker**: `/models` opens a searchable modal with Favorites pinned on top, provider labels, favorite/unfavorite with `Ctrl+F`, and variant cycling with `Ctrl+V`
 - **Model variants**: Optional reasoning effort/variant saved in config or set with `/variant`
@@ -99,27 +109,42 @@ go build -o jokod .
 | `/resume <id>` | Resume a session |
 | `/search <words>` | Search message history |
 
+### CLI commands
+
+| Command | Action |
+|---------|--------|
+| `jokod` | Start the TUI |
+| `jokod --init` / `jokod init` | Create config and database, seed providers |
+| `jokod sessions` / `jokod --sessions` | List saved sessions (default 50, use `-n`/`--limit`) |
+| `jokod resume <id>` / `jokod --resume <id>` | Start the TUI with a saved session |
+| `jokod continue` / `jokod --continue` | Start the TUI with the most recent session |
+| `jokod models [provider]` / `jokod --models` | List available `provider/model` pairs |
+| `jokod run <message>` / `jokod --run <message>` | Run headlessly and print the reply; `--auto` approves tool calls |
+| `jokod sync [source]` / `jokod --sync` | Fetch `catalog.json` (repo URL or local path) and update SQLite |
+| `jokod --provider ... --model ... --variant ... --base-url ...` | One-off runtime overrides |
+
+`run`, `resume`, and `continue` can be combined so a headless run can continue a session (`jokod run --continue "next step"` or `jokod run --session <id> "next step"`). Set `JOKOD_CATALOG_URL` to point `jokod sync` at a custom catalog URL.
+
 ## Configuration
 
-All configuration lives in `~/.jokod/config.json` with `0600` permissions: active provider, model, variant, defaults, provider definitions (including API keys), MCP servers, and favorites. Sessions, messages, and token usage stay in SQLite at `~/.jokod/jokod.db` so search and history remain fast. Run `jokod --init` to create both files and seed the default providers.
+User settings and secrets live in `~/.jokod/config.json` with `0600` permissions: active provider, model, variant, defaults, API keys, provider overrides, MCP servers, and favorites. The provider/model catalog, sessions, messages, and token usage live in SQLite at `~/.jokod/jokod.db` so search, history, and model lists stay fast. Run `jokod --init` to create both files and seed the default providers.
 
 ### config.json example
 
 ```json
 {
   "provider": "openai",
-  "model": "gpt-4o",
+  "model": "gpt-6.3-astra",
   "variant": "high",
   "default_provider": "openai",
-  "default_model": "gpt-4o",
+  "default_model": "gpt-6.3-astra",
   "providers": {
     "openai": {
       "base_url": "https://api.openai.com/v1",
       "api_key_env": "OPENAI_API_KEY",
       "api_key": "sk-...",
       "protocol": "openai",
-      "default_model": "gpt-4o",
-      "models": ["gpt-4o", "gpt-4o-mini", "gpt-4.1", "o3-mini"],
+      "default_model": "gpt-6.3-astra",
       "enabled": true
     }
   },
@@ -132,13 +157,25 @@ All configuration lives in `~/.jokod/config.json` with `0600` permissions: activ
     }
   },
   "favorites": [
-    {"provider": "openai", "model": "gpt-4o"}
+    {"provider": "openai", "model": "gpt-6.3-astra"}
   ],
   "default_agents_md": ""
 }
 ```
 
-Default providers (`openai`, `claude`, `google`, `deepseek`, `opencode`, `nvidia`) are seeded automatically if missing, including their base URL, API key env name, default model, and model list.
+Default providers are seeded from the embedded catalog (`catalog.json`) on first run. Model lists are stored in `catalog_providers` / `catalog_models` in `~/.jokod/jokod.db`; legacy `models` arrays or custom providers in `config.json` are imported into the catalog tables on load. Built-in provider metadata is refreshed from the catalog while your API keys and enabled flags stay in `config.json`.
+
+### Model catalog sync
+
+The repository ships `catalog.json`, generated from the `opencode/models.dev` snapshot with main providers and recent tool-capable models. jokod embeds this snapshot for offline use and syncs it into SQLite on startup. To update from the public repo without rebuilding:
+
+```bash
+jokod sync                                  # fetch master catalog.json from GitHub
+jokod sync ./catalog.json                   # or sync from a local file
+jokod sync --source https://example.com/catalog.json
+```
+
+Syncing replaces built-in providers/models, keeps custom providers/models you added, and updates catalog metadata (`catalog_version`, `catalog_source`, `catalog_synced_at`). A synced catalog newer than the embedded version is kept across restarts. A custom catalog must be valid JSON with `version` and at least one provider with `id`, `default_model`, and unique model ids.
 
 Project notes are loaded from `AGENTS.md` in the directory where you launch `jokod`, capped at 4,000 characters. When no `AGENTS.md` exists, jokod uses a built-in harness note explaining tools, approvals, and plan/build modes. Set `default_agents_md` in `config.json` to replace that fallback with your own global instructions.
 
@@ -152,7 +189,7 @@ OPENAI_API_KEY=sk-...
 JOKOD_BASE_URL=https://api.openai.com/v1 VARIANT=high ./jokod
 
 # One-off overrides (not saved to config.json)
-./jokod --provider deepseek --model deepseek-chat --variant high --base-url https://api.deepseek.com/v1
+./jokod --provider deepseek --model deepseek-v4-pro --variant high --base-url https://api.deepseek.com/v1
 ```
 
 - API keys: `providers.<name>.api_key` first, then the provider's `api_key_env` variable; Google also falls back to `GOOGLE_API_KEY`.
@@ -167,12 +204,18 @@ JOKOD_BASE_URL=https://api.openai.com/v1 VARIANT=high ./jokod
 
 | Provider | Env var | Base URL | Default model |
 |----------|---------|----------|---------------|
-| `openai` | `OPENAI_API_KEY` | `https://api.openai.com/v1` | `gpt-4o` |
-| `claude` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com/v1` | `claude-sonnet-4-5` |
-| `google` | `GEMINI_API_KEY` | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-2.5-pro` |
-| `deepseek` | `DEEPSEEK_API_KEY` | `https://api.deepseek.com/v1` | `deepseek-chat` |
-| `opencode` | `OPENCODE_API_KEY` | `https://opencode.ai/zen/v1` | `qwen3-coder` |
-| `nvidia` | `NVIDIA_API_KEY` | `https://integrate.api.nvidia.com/v1` | `meta/llama-3.3-70b-instruct` |
+| `openai` | `OPENAI_API_KEY` | `https://api.openai.com/v1` | `gpt-6.3-astra` |
+| `claude` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com/v1` | `claude-sonnet-5-5` |
+| `google` | `GEMINI_API_KEY` | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-4-neon` |
+| `deepseek` | `DEEPSEEK_API_KEY` | `https://api.deepseek.com/v1` | `deepseek-flash` |
+| `opencode` | `OPENCODE_API_KEY` | `https://opencode.ai/inference/openai/v1` | `deepseek-v4.1-flash-free` |
+| `nvidia` | `NVIDIA_API_KEY` | `https://integrate.api.nvidia.com/v1` | `qwen/qwen4-35b-a3b` |
+| `openrouter` | `OPENROUTER_API_KEY` | `https://openrouter.ai/api/v1` | `deepseek/deepseek-v4.1-flash-1214` |
+| `groq` | `GROQ_API_KEY` | `https://api.groq.com/openai/v1` | `qwen/qwen3.8-27b` |
+| `mistral` | `MISTRAL_API_KEY` | `https://api.mistral.ai/v1` | `mistral-large-latest` |
+| `xai` | `XAI_API_KEY` | `https://api.x.ai/v1` | `grok-4.7` |
+
+Run `jokod models` to see the full catalog, or `jokod models <provider>` for one provider.
 
 ### MCP servers and migration
 
@@ -194,10 +237,13 @@ go build -o jokod .
 jokode/
 ├── main.go         # Agent loop, LLM client, tools, entry point
 ├── ui.go           # Bubble Tea TUI, command menu
+├── cli.go          # CLI commands/flags: sessions, resume, continue, models, run
 ├── picker.go       # Searchable model picker with favorites
+├── catalog.go      # Embedded catalog.json + SQLite catalog sync
+├── catalog.json    # Curated providers and recent models from opencode/models.dev
 ├── agents.go       # Project AGENTS.md loading and default fallback
 ├── session.go      # SQLite sessions/messages + FTS5
-├── config.go       # config.json providers/models/secrets, migration
+├── config.go       # config.json secrets/preferences, catalog import, migration
 ├── web.go          # Web search & fetch
 ├── mcp.go          # Model Context Protocol
 ├── diff.go         # Diff rendering (go-udiff + chroma)
