@@ -45,8 +45,8 @@ go build -o jokod .
 # 4. Run (defaults to provider openai, model gpt-4o)
 ./jokod
 
-# Optional: pick another provider, model and variant for one run
-PROVIDER=deepseek MODEL=deepseek-chat VARIANT=high ./jokod
+# Optional: override provider, model, variant or base URL for one run (not saved)
+./jokod --provider deepseek --model deepseek-chat --variant high
 ```
 
 ## Features
@@ -60,7 +60,8 @@ PROVIDER=deepseek MODEL=deepseek-chat VARIANT=high ./jokod
 - **History pruning**: At 70% context, stubs old tool results then summarizes older turns
 - **Plan/Build modes**: Tab to switch; plan mode refuses write/edit, bash stays with approval
 - **Project notes**: Loads `AGENTS.md` at startup (4K cap)
-- **Single JSON config**: All settings, providers, secrets, MCP servers and favorites in `~/.jokod/config.json` (0600)
+- **Single JSON config**: All settings, providers, secrets, MCP servers and favorites in `~/.jokod/config.json` (0600); env vars are fallbacks
+- **One-off CLI overrides**: `--provider`, `--model`, `--variant`, and `--base-url` for a single run without saving
 - **Model picker**: `/model` or `/models` opens a searchable modal with Favorites pinned on top, provider labels, favorite/unfavorite with `Ctrl+F`, and variant cycling with `Ctrl+V`
 - **Model variants**: Optional reasoning effort/variant saved in config or set with `/variant`
 - **Slash commands**: `/clear`, `/compact`, `/init`, `/provider`, `/models`, `/model`, `/variant`, `/exit`, `/quit`, `/sessions`, `/resume`, `/search`
@@ -139,17 +140,22 @@ All configuration lives in `~/.jokod/config.json` with `0600` permissions: activ
 
 Default providers (`openai`, `claude`, `google`, `deepseek`, `opencode`, `nvidia`) are seeded automatically if missing, including their base URL, API key env name, default model, and model list.
 
-### API keys and overrides
+### API keys, env fallbacks and CLI overrides
 
-Set a provider's key with `providers.<name>.api_key` in `config.json`. Environment variables still work and take precedence over stored secrets:
+Set a provider's key with `providers.<name>.api_key` in `config.json`; no environment variables are required when config is complete. Environment variables are only fallbacks when the matching config value is empty:
 
 ```bash
+# Fallbacks when config.json has no key / base URL / variant
 OPENAI_API_KEY=sk-...
-PROVIDER=deepseek MODEL=deepseek-chat VARIANT=high ./jokod
+JOKOD_BASE_URL=https://api.openai.com/v1 VARIANT=high ./jokod
+
+# One-off overrides (not saved to config.json)
+./jokod --provider deepseek --model deepseek-chat --variant high --base-url https://api.deepseek.com/v1
 ```
 
-- `PROVIDER`, `MODEL`, and `VARIANT` (or `EFFORT`) override the stored active settings.
-- `JOKOD_BASE_URL` (or `OPENAI_BASE_URL` for the openai provider) overrides the base URL.
+- API keys: `providers.<name>.api_key` first, then the provider's `api_key_env` variable; Google also falls back to `GOOGLE_API_KEY`.
+- Provider, model, variant and base URL come from `config.json` first. `PROVIDER`, `MODEL`, `VARIANT`/`EFFORT`, `JOKOD_BASE_URL`, and `OPENAI_BASE_URL` (for `openai`) are fallbacks only.
+- `--provider`, `--model`, `--variant`, and `--base-url` override config for the current run and are never saved.
 - Use `/provider <name>` inside the TUI to switch providers; the choice is saved to `config.json`.
 - Use `/model` or `/models` to open the model picker. Type to search, `Up`/`Down` to navigate, `Enter` to select (updates provider, model and variant), `Ctrl+F` to favorite/unfavorite, `Ctrl+V` to cycle variant, and `Esc` to close. Favorites are pinned at the top and saved in `config.json`.
 - `/model <name>` switches directly, and `/variant <name>` sets the reasoning variant.

@@ -518,7 +518,7 @@ func (m *model) switchProvider(name string) tea.Cmd {
 	}
 	key := resolveAPIKey(p)
 	m.agent.provider = p.Name
-	m.agent.baseURL = effectiveBaseURL(p)
+	m.agent.baseURL = effectiveBaseURL(p, "")
 	m.agent.key = key
 	m.agent.model = p.DefaultModel
 	if key == "" {

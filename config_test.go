@@ -155,20 +155,198 @@ func TestConfigSeedsProvidersAndResolves(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
 	rc, err = store.ResolveConfig()
 	if err != nil {
-		t.Fatalf("ResolveConfig env override: %v", err)
+		t.Fatalf("ResolveConfig with env fallbacks: %v", err)
 	}
-	if rc.Model != "claude-haiku-4-5" || rc.Variant != "low" {
-		t.Errorf("env overrides ignored: model=%q variant=%q", rc.Model, rc.Variant)
+	if rc.Model != "claude-opus-4-1" || rc.Variant != "high" {
+		t.Errorf("config should win over env: model=%q variant=%q", rc.Model, rc.Variant)
 	}
 
 	t.Setenv("PROVIDER", "google")
+	t.Setenv("MODEL", "gemini-2.5-flash")
+	t.Setenv("VARIANT", "low")
 	t.Setenv("GOOGLE_API_KEY", "google-test")
+	t.Setenv("JOKOD_BASE_URL", "https://env.example/v1")
 	rc, err = store.ResolveConfig()
 	if err != nil {
-		t.Fatalf("ResolveConfig google: %v", err)
+		t.Fatalf("ResolveConfig precedence: %v", err)
 	}
-	if rc.Provider.Name != "google" || rc.APIKey != "google-test" {
-		t.Errorf("got provider=%q key=%q", rc.Provider.Name, rc.APIKey)
+	if rc.Provider.Name != "claude" || rc.Model != "claude-opus-4-1" || rc.Variant != "high" {
+		t.Errorf("env should not override config: provider=%q model=%q variant=%q", rc.Provider.Name, rc.Model, rc.Variant)
+	}
+	if !strings.HasPrefix(rc.BaseURL, "https://api.anthropic.com/v1") {
+		t.Errorf("env base URL should not override config: %q", rc.BaseURL)
+	}
+}
+
+func TestEnvVarsAreFallbacks(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	clearConfigEnv(t)
+	store, err := NewSessionStore()
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+	defer store.Close()
+
+	store.cfgMu.Lock()
+	store.cfg.Provider = "openai"
+	store.cfg.Model = "gpt-4o"
+	store.cfg.Variant = "high"
+	store.cfg.Providers["openai"].APIKey = "sk-config"
+	store.cfgMu.Unlock()
+
+	t.Setenv("PROVIDER", "claude")
+	t.Setenv("MODEL", "claude-haiku-4-5")
+	t.Setenv("VARIANT", "low")
+	t.Setenv("OPENAI_API_KEY", "sk-env")
+	t.Setenv("JOKOD_BASE_URL", "https://env.example/v1")
+
+	rc, err := store.ResolveConfig()
+	if err != nil {
+		t.Fatalf("ResolveConfig: %v", err)
+	}
+	if rc.Provider.Name != "openai" || rc.Model != "gpt-4o" || rc.Variant != "high" {
+		t.Errorf("config values should win: provider=%q model=%q variant=%q", rc.Provider.Name, rc.Model, rc.Variant)
+	}
+	if rc.APIKey != "sk-config" {
+		t.Errorf("config API key should win over env: %q", rc.APIKey)
+	}
+	if rc.BaseURL != "https://api.openai.com/v1" {
+		t.Errorf("config base URL should win over env: %q", rc.BaseURL)
+	}
+
+	store.cfgMu.Lock()
+	store.cfg.Provider = ""
+	store.cfg.DefaultProvider = ""
+	store.cfg.Model = ""
+	store.cfg.DefaultModel = ""
+	store.cfg.Variant = ""
+	store.cfg.Providers["openai"].APIKey = ""
+	store.cfg.Providers["google"].DefaultModel = ""
+	store.cfgMu.Unlock()
+
+	t.Setenv("PROVIDER", "google")
+	t.Setenv("MODEL", "gemini-2.5-flash")
+	t.Setenv("VARIANT", "low")
+	t.Setenv("GOOGLE_API_KEY", "google-test")
+
+	rc, err = store.ResolveConfig()
+	if err != nil {
+		t.Fatalf("ResolveConfig env fallback: %v", err)
+	}
+	if rc.Provider.Name != "google" || rc.Model != "gemini-2.5-flash" || rc.Variant != "low" || rc.APIKey != "google-test" {
+		t.Errorf("expected env fallbacks, got provider=%q model=%q variant=%q key=%q", rc.Provider.Name, rc.Model, rc.Variant, rc.APIKey)
+	}
+	if !strings.HasPrefix(rc.BaseURL, "https://generativelanguage.googleapis.com") {
+		t.Errorf("baseURL = %q", rc.BaseURL)
+	}
+
+	t.Setenv("VARIANT", "")
+	t.Setenv("EFFORT", "medium")
+	rc, err = store.ResolveConfig()
+	if err != nil {
+		t.Fatalf("ResolveConfig EFFORT fallback: %v", err)
+	}
+	if rc.Variant != "medium" {
+		t.Errorf("EFFORT fallback = %q, want medium", rc.Variant)
+	}
+
+	store.cfgMu.Lock()
+	store.cfg.Providers["google"].BaseURL = ""
+	store.cfgMu.Unlock()
+	rc, err = store.ResolveConfig()
+	if err != nil {
+		t.Fatalf("ResolveConfig base URL fallback: %v", err)
+	}
+	if rc.BaseURL != "https://env.example/v1" {
+		t.Errorf("env base URL fallback = %q", rc.BaseURL)
+	}
+}
+
+func TestRuntimeOverridesAreNotPersisted(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	clearConfigEnv(t)
+	store, err := NewSessionStore()
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+	defer store.Close()
+
+	t.Setenv("DEEPSEEK_API_KEY", "sk-ds")
+	t.Setenv("OPENAI_API_KEY", "sk-openai")
+	overrides := RuntimeOverrides{
+		Provider: "deepseek",
+		Model:    "deepseek-reasoner",
+		Variant:  "low",
+		BaseURL:  "https://override.example/v1",
+	}
+	rc, err := store.ResolveConfigWithOverrides(overrides)
+	if err != nil {
+		t.Fatalf("ResolveConfigWithOverrides: %v", err)
+	}
+	if rc.Provider.Name != "deepseek" || rc.Model != "deepseek-reasoner" || rc.Variant != "low" || rc.APIKey != "sk-ds" {
+		t.Errorf("override result = provider %q model %q variant %q key %q", rc.Provider.Name, rc.Model, rc.Variant, rc.APIKey)
+	}
+	if rc.BaseURL != "https://override.example/v1" {
+		t.Errorf("override base URL = %q", rc.BaseURL)
+	}
+
+	cfg := readConfigJSON(t, store.ConfigPath())
+	if cfg.Provider != "openai" || cfg.Model != "gpt-4o" || cfg.Variant != "" {
+		t.Errorf("overrides were persisted: provider %q model %q variant %q", cfg.Provider, cfg.Model, cfg.Variant)
+	}
+	if cfg.Providers["openai"].APIKey != "" {
+		t.Errorf("overrides should not alter keys: %+v", cfg.Providers["openai"])
+	}
+
+	rc, err = store.ResolveConfigWithOverrides(RuntimeOverrides{})
+	if err != nil {
+		t.Fatalf("ResolveConfig after overrides: %v", err)
+	}
+	if rc.Provider.Name != "openai" || rc.Model != "gpt-4o" {
+		t.Errorf("config changed after overrides: provider=%q model=%q", rc.Provider.Name, rc.Model)
+	}
+}
+
+func TestParseArgs(t *testing.T) {
+	opts, err := parseArgs(nil)
+	if err != nil || opts.init || opts.overrides != (RuntimeOverrides{}) {
+		t.Errorf("parseArgs(nil) = %+v, %v", opts, err)
+	}
+
+	opts, err = parseArgs([]string{"init"})
+	if err != nil || !opts.init {
+		t.Errorf("parseArgs(init) = %+v, %v", opts, err)
+	}
+
+	opts, err = parseArgs([]string{"--init"})
+	if err != nil || !opts.init {
+		t.Errorf("parseArgs(--init) = %+v, %v", opts, err)
+	}
+
+	opts, err = parseArgs([]string{
+		"--provider", "deepseek",
+		"--model", "deepseek-chat",
+		"--variant", "high",
+		"--base-url", "https://example.test/v1",
+	})
+	if err != nil {
+		t.Fatalf("parseArgs flags: %v", err)
+	}
+	want := RuntimeOverrides{
+		Provider: "deepseek",
+		Model:    "deepseek-chat",
+		Variant:  "high",
+		BaseURL:  "https://example.test/v1",
+	}
+	if opts.overrides != want {
+		t.Errorf("overrides = %+v, want %+v", opts.overrides, want)
+	}
+
+	if _, err := parseArgs([]string{"--unknown"}); err == nil {
+		t.Error("expected unknown flag error")
+	}
+	if _, err := parseArgs([]string{"extra"}); err == nil {
+		t.Error("expected unexpected argument error")
 	}
 }
 

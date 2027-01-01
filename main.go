@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -586,7 +587,7 @@ func truncateStr(s string, n int) string {
 
 // ---------------------------------------------------------------- main
 
-func run() error {
+func run(overrides RuntimeOverrides) error {
 	// Create session store and load config.json (seeding default providers if needed)
 	store, err := NewSessionStore()
 	if err != nil {
@@ -594,7 +595,7 @@ func run() error {
 	}
 	defer store.Close()
 
-	cfg, err := store.ResolveConfig()
+	cfg, err := store.ResolveConfigWithOverrides(overrides)
 	if err != nil {
 		return err
 	}
@@ -707,15 +708,49 @@ func loadAgentsMD(root *os.Root) string {
 	return content
 }
 
+type cliOptions struct {
+	init      bool
+	overrides RuntimeOverrides
+}
+
+func parseArgs(args []string) (cliOptions, error) {
+	var opts cliOptions
+	if len(args) == 1 && args[0] == "init" {
+		opts.init = true
+		return opts, nil
+	}
+	fs := flag.NewFlagSet("jokod", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var initFlag bool
+	fs.BoolVar(&initFlag, "init", false, "initialize config and database")
+	fs.StringVar(&opts.overrides.Provider, "provider", "", "provider for this run (not saved)")
+	fs.StringVar(&opts.overrides.Model, "model", "", "model for this run (not saved)")
+	fs.StringVar(&opts.overrides.Variant, "variant", "", "reasoning variant for this run (not saved)")
+	fs.StringVar(&opts.overrides.BaseURL, "base-url", "", "API base URL for this run (not saved)")
+	if err := fs.Parse(args); err != nil {
+		return opts, err
+	}
+	if fs.NArg() > 0 {
+		return opts, fmt.Errorf("unexpected argument: %s", fs.Arg(0))
+	}
+	opts.init = initFlag
+	return opts, nil
+}
+
 func main() {
-	if len(os.Args) > 1 && (os.Args[1] == "--init" || os.Args[1] == "init") {
+	opts, err := parseArgs(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "jokod:", err)
+		os.Exit(2)
+	}
+	if opts.init {
 		if err := runInit(); err != nil {
 			fmt.Fprintln(os.Stderr, "jokod:", err)
 			os.Exit(1)
 		}
 		return
 	}
-	if err := run(); err != nil {
+	if err := run(opts.overrides); err != nil {
 		fmt.Fprintln(os.Stderr, "jokod:", err)
 		os.Exit(1)
 	}

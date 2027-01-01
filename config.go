@@ -47,6 +47,13 @@ type RuntimeConfig struct {
 	Variant  string
 }
 
+type RuntimeOverrides struct {
+	Provider string
+	Model    string
+	Variant  string
+	BaseURL  string
+}
+
 var defaultProviders = []Provider{
 	{
 		Name:         "openai",
@@ -654,17 +661,17 @@ func (s *SessionStore) ListModels(providerName string) ([]string, error) {
 }
 
 func (s *SessionStore) ActiveProviderName() (string, error) {
-	if name := strings.ToLower(strings.TrimSpace(os.Getenv("PROVIDER"))); name != "" {
-		return name, nil
-	}
 	s.cfgMu.Lock()
-	defer s.cfgMu.Unlock()
 	name := ""
 	if s.cfg != nil {
 		name = strings.ToLower(strings.TrimSpace(s.cfg.Provider))
 		if name == "" {
 			name = strings.ToLower(strings.TrimSpace(s.cfg.DefaultProvider))
 		}
+	}
+	s.cfgMu.Unlock()
+	if name == "" {
+		name = strings.ToLower(strings.TrimSpace(os.Getenv("PROVIDER")))
 	}
 	if name == "" {
 		name = defaultProviderName
@@ -793,6 +800,9 @@ func (s *SessionStore) SetVariant(variant string) error {
 }
 
 func resolveAPIKey(p *Provider) string {
+	if p.APIKey != "" {
+		return p.APIKey
+	}
 	if p.APIKeyEnv != "" {
 		if key := os.Getenv(p.APIKeyEnv); key != "" {
 			return key
@@ -803,14 +813,16 @@ func resolveAPIKey(p *Provider) string {
 			return key
 		}
 	}
-	if p.APIKey != "" {
-		return p.APIKey
-	}
 	return ""
 }
 
-func effectiveBaseURL(p *Provider) string {
-	baseURL := strings.TrimRight(p.BaseURL, "/")
+func effectiveBaseURL(p *Provider, override string) string {
+	if v := strings.TrimSpace(override); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	if baseURL := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/"); baseURL != "" {
+		return baseURL
+	}
 	if v := strings.TrimSpace(os.Getenv("JOKOD_BASE_URL")); v != "" {
 		return strings.TrimRight(v, "/")
 	}
@@ -819,20 +831,27 @@ func effectiveBaseURL(p *Provider) string {
 			return strings.TrimRight(v, "/")
 		}
 	}
-	return baseURL
+	return ""
 }
 
 func (s *SessionStore) ResolveConfig() (*RuntimeConfig, error) {
+	return s.ResolveConfigWithOverrides(RuntimeOverrides{})
+}
+
+func (s *SessionStore) ResolveConfigWithOverrides(overrides RuntimeOverrides) (*RuntimeConfig, error) {
 	s.cfgMu.Lock()
 	cfg := cloneConfig(s.cfg)
 	s.cfgMu.Unlock()
 
-	name := strings.ToLower(strings.TrimSpace(os.Getenv("PROVIDER")))
+	name := strings.ToLower(strings.TrimSpace(overrides.Provider))
 	if name == "" {
 		name = strings.ToLower(strings.TrimSpace(cfg.Provider))
 	}
 	if name == "" {
 		name = strings.ToLower(strings.TrimSpace(cfg.DefaultProvider))
+	}
+	if name == "" {
+		name = strings.ToLower(strings.TrimSpace(os.Getenv("PROVIDER")))
 	}
 	if name == "" {
 		name = defaultProviderName
@@ -845,7 +864,7 @@ func (s *SessionStore) ResolveConfig() (*RuntimeConfig, error) {
 	if !p.Enabled {
 		return nil, fmt.Errorf("provider %s is disabled", p.Name)
 	}
-	model := strings.TrimSpace(os.Getenv("MODEL"))
+	model := strings.TrimSpace(overrides.Model)
 	if model == "" {
 		if name == strings.ToLower(strings.TrimSpace(cfg.Provider)) && cfg.Model != "" {
 			model = cfg.Model
@@ -856,22 +875,28 @@ func (s *SessionStore) ResolveConfig() (*RuntimeConfig, error) {
 		}
 	}
 	if model == "" {
-		return nil, fmt.Errorf("no model set for provider %s: set model in ~/.jokod/config.json or use /model", p.Name)
+		model = strings.TrimSpace(os.Getenv("MODEL"))
+	}
+	if model == "" {
+		return nil, fmt.Errorf("no model set for provider %s: set model in ~/.jokod/config.json, use --model, or /model", p.Name)
 	}
 	key := resolveAPIKey(p)
 	if key == "" {
 		return nil, fmt.Errorf("missing API key for provider %s: set providers.%s.api_key in ~/.jokod/config.json or %s", p.Name, p.Name, p.APIKeyEnv)
 	}
-	variant := strings.TrimSpace(os.Getenv("VARIANT"))
-	if variant == "" {
-		variant = strings.TrimSpace(os.Getenv("EFFORT"))
-	}
+	variant := strings.TrimSpace(overrides.Variant)
 	if variant == "" {
 		variant = strings.TrimSpace(cfg.Variant)
 	}
+	if variant == "" {
+		variant = strings.TrimSpace(os.Getenv("VARIANT"))
+	}
+	if variant == "" {
+		variant = strings.TrimSpace(os.Getenv("EFFORT"))
+	}
 	return &RuntimeConfig{
 		Provider: *p,
-		BaseURL:  effectiveBaseURL(p),
+		BaseURL:  effectiveBaseURL(p, overrides.BaseURL),
 		APIKey:   key,
 		Model:    model,
 		Variant:  variant,

@@ -227,7 +227,7 @@ func applyModelChoice(store *SessionStore, agent *Agent, c modelChoice, variant 
 		return err
 	}
 	agent.provider = prov.Name
-	agent.baseURL = effectiveBaseURL(prov)
+	agent.baseURL = effectiveBaseURL(prov, "")
 	agent.key = resolveAPIKey(prov)
 	agent.model = c.Model
 	agent.effort = variant
