@@ -113,6 +113,8 @@ type commandInfo struct {
 	takesArg bool
 }
 
+var approvalChoices = []string{"Allow once", "Always allow", "Deny"}
+
 var slashCommands = []commandInfo{
 	{name: "/clear", desc: "Clear history"},
 	{name: "/compact", desc: "Prune history now"},
@@ -135,6 +137,7 @@ type model struct {
 	input        textarea.Model
 	blocks       []block
 	pending      *approvalMsg
+	approvalIdx  int
 	cancel       context.CancelFunc // non-nil while the agent is running
 	expanded     bool               // show tool calls instead of a summary
 	planMode     bool               // plan mode: read-only, no write/edit
@@ -422,18 +425,101 @@ func (m *model) render() {
 	}
 	flush()
 	if m.pending != nil {
-		prompt := m.pending.prompt
-		// If we have diff info, re-render with actual width
-		if m.pending.diffInfo != nil {
-			prompt = FormatDiffForApproval(*m.pending.diffInfo, m.mainW())
-		}
-		out = append(out, warn.Render("  Allow this? [y/n]"),
-			text.PaddingLeft(2).Width(m.mainW()).Render(clean(prompt)))
+		out = append(out, m.approvalView())
 	}
 	m.updateViewHeight()
 	m.view.SetContent(strings.Join(out, "\n\n"))
 	if follow {
 		m.view.GotoBottom()
+	}
+}
+
+func (m *model) approvalView() string {
+	p := m.pending
+	if p == nil {
+		return ""
+	}
+	header := "  Permission required"
+	if p.tool != "" {
+		header += " · " + p.tool
+	}
+	prompt := p.prompt
+	if p.diffInfo != nil {
+		prompt = FormatDiffForApproval(*p.diffInfo, m.mainW())
+	}
+	lines := []string{
+		warn.Render(header),
+		"",
+		text.PaddingLeft(2).Width(m.mainW()).Render(clean(prompt)),
+		"",
+	}
+	selected := lipgloss.NewStyle().
+		Background(selectBg).
+		Foreground(fg).
+		Bold(true).
+		Width(max(m.mainW()-2, 10))
+	for i, choice := range approvalChoices {
+		if i == m.approvalIdx {
+			lines = append(lines, selected.Render("  ▸ "+choice))
+		} else {
+			lines = append(lines, text.Render("    "+choice))
+		}
+	}
+	lines = append(lines, "", muted.Render("  ↑/↓ select · enter confirm · y once · a always · n deny"))
+	return strings.Join(lines, "\n")
+}
+
+func (m *model) handleApprovalKey(key string) {
+	n := len(approvalChoices)
+	switch key {
+	case "up", "k":
+		m.approvalIdx = (m.approvalIdx - 1 + n) % n
+		m.render()
+	case "down", "j", "tab":
+		m.approvalIdx = (m.approvalIdx + 1) % n
+		m.render()
+	case "1", "y":
+		m.confirmApproval(0)
+	case "2", "a":
+		m.confirmApproval(1)
+	case "3", "n", "esc":
+		m.confirmApproval(2)
+	case "enter":
+		idx := m.approvalIdx
+		if idx < 0 || idx >= n {
+			idx = 0
+		}
+		m.confirmApproval(idx)
+	}
+}
+
+func (m *model) confirmApproval(decision int) {
+	p := m.pending
+	if p == nil {
+		return
+	}
+	if decision < 0 || decision >= len(approvalChoices) {
+		decision = 2
+	}
+	m.pending = nil
+	m.approvalIdx = 0
+	var saveErr error
+	approved := false
+	switch decision {
+	case 0:
+		approved = true
+	case 1:
+		approved = true
+		if m.store != nil && p.tool != "" {
+			saveErr = m.store.SetPermissionRule(p.tool, p.target, "allow")
+		}
+	}
+	if p.reply != nil {
+		p.reply <- approved
+	}
+	m.render()
+	if saveErr != nil {
+		m.add("warn", "Failed to save permission: "+saveErr.Error())
 	}
 }
 
@@ -928,6 +1014,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case approvalMsg:
 		m.pending = &msg
+		m.approvalIdx = 0
 		m.render()
 		m.view.GotoBottom()
 		return m, nil
@@ -1026,6 +1113,16 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.handlePickerKey(msg.String(), msg.Text)
 		}
+		if m.pending != nil {
+			if msg.String() == "ctrl+c" {
+				if m.cancel != nil {
+					m.cancel()
+				}
+				return m, tea.Quit
+			}
+			m.handleApprovalKey(msg.String())
+			return m, nil
+		}
 		matches := m.completions()
 		switch key := msg.String(); {
 		case key == "ctrl+c":
@@ -1073,13 +1170,6 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.render()
 			}
 			return m, nil
-		case m.pending != nil:
-			if key == "y" || key == "n" {
-				m.pending.reply <- key == "y"
-				m.pending = nil
-				m.render()
-			}
-			return m, nil
 		case key == "tab":
 			if m.cancel != nil {
 				return m, nil
@@ -1115,7 +1205,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *model) waiting() string {
 	switch {
 	case m.pending != nil:
-		return warn.Render("Waiting for your approval: y / n")
+		return warn.Render("Waiting for your decision: ↑/↓ select · enter confirm")
 	case m.cancel != nil:
 		line := lipgloss.NewStyle().Foreground(blue).Render(spinner[m.frame%len(spinner)]) +
 			text.Render(" "+m.statusText()) +

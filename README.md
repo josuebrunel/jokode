@@ -70,6 +70,8 @@ go build -o jokod .
 - **Token accounting**: Input/cached/output tokens per turn and per session
 - **History pruning**: At 70% context, stubs old tool results then summarizes older turns
 - **Plan/Build modes**: Tab to switch; Build is green, Plan is blue, and plan mode refuses write/edit while bash stays with approval
+- **Permission choices**: Tool approvals show selectable options (`Allow once`, `Always allow`, `Deny`) with arrow/Enter selection or `y`/`a`/`n` shortcuts; `Always allow` saves an exact tool/target rule
+- **CLI permissions**: One-off `--allow`/`--deny` flags, persisted rules via `jokod permissions`, and numbered approval choices during headless `run`
 - **Project notes**: Loads `AGENTS.md` at startup (4K cap), falling back to a built-in harness note or `default_agents_md` in `config.json`
 - **JSON config**: Secrets, active selections, MCP servers, favorites, and provider overrides live in `~/.jokod/config.json` (0600); env vars are fallbacks
 - **One-off CLI overrides**: `--provider`, `--model`, `--variant`, and `--base-url` for a single run without saving
@@ -100,7 +102,9 @@ go build -o jokod .
 | `Ctrl+V` | Cycle variant in the model picker (`low`, `medium`, `high`, default) |
 | `Ctrl+U` | Clear model search or API key input |
 | `Ctrl+V` | Paste into the API key prompt or model search |
-| `Esc` | Close the model picker or cancel the API key prompt |
+| `Esc` | Close the model picker, cancel the API key prompt, or deny a permission prompt |
+| `Up` / `Down`, `Enter` | Select and confirm a permission choice |
+| `y` / `a` / `n` | Quickly allow once, always allow, or deny a permission prompt |
 | `/clear` | Clear history |
 | `/compact` | Prune history now |
 | `/copy` | Copy the last assistant response to the clipboard |
@@ -126,7 +130,10 @@ go build -o jokod .
 | `jokod models [provider]` / `jokod --models` | List available `provider/model` pairs |
 | `jokod run <message>` / `jokod --run <message>` | Run headlessly and print the reply; `--auto` approves tool calls |
 | `jokod sync [source]` / `jokod --sync` | Fetch `catalog.json` (repo URL or local path) and update SQLite |
+| `jokod permissions [list]` | List saved tool permission rules |
+| `jokod permissions allow\|deny\|ask <tool[:target]>` | Save a permission rule (including an explicit `ask` override) |
 | `jokod --provider ... --model ... --variant ... --base-url ...` | One-off runtime overrides |
+| `jokod --allow <tool[:target]>` / `--deny <tool[:target]>` | One-off permission overrides (repeatable) |
 
 `run`, `resume`, and `continue` can be combined so a headless run can continue a session (`jokod run --continue "next step"` or `jokod run --session <id> "next step"`). Set `JOKOD_CATALOG_URL` to point `jokod sync` at a custom catalog URL.
 
@@ -161,6 +168,11 @@ User settings and secrets live in `~/.jokod/config.json` with `0600` permissions
       "safe_tools": ["read_file"]
     }
   },
+  "permissions": {
+    "bash": "ask",
+    "bash:git status": "allow",
+    "write": "ask"
+  },
   "favorites": [
     {"provider": "openai", "model": "gpt-6.3-astra"}
   ],
@@ -183,6 +195,26 @@ jokod sync --source https://example.com/catalog.json
 Syncing replaces built-in providers/models, keeps custom providers/models you added, and updates catalog metadata (`catalog_version`, `catalog_source`, `catalog_synced_at`). A synced catalog newer than the embedded version is kept across restarts. A custom catalog must be valid JSON with `version` and at least one provider with `id`, `default_model`, and unique model ids.
 
 Project notes are loaded from `AGENTS.md` in the directory where you launch `jokod`, capped at 4,000 characters. When no `AGENTS.md` exists, jokod uses a built-in harness note explaining tools, approvals, and plan/build modes. Set `default_agents_md` in `config.json` to replace that fallback with your own global instructions.
+
+
+### Permissions
+
+`write`, `edit`, and `bash` ask for approval by default. Rules live under `permissions` in `config.json` and use `tool` or `tool:target` keys, where the target is the bash command or file path:
+
+```json
+{
+  "permissions": {
+    "bash:git status": "allow",
+    "bash": "ask",
+    "write": "deny"
+  }
+}
+```
+
+- Actions are `allow`, `ask`, or `deny`.
+- In the TUI, the approval prompt shows selectable choices: `Allow once`, `Always allow`, and `Deny`. `Always allow` saves an `allow` rule for that exact tool/target.
+- Headless `jokod run` shows numbered choices (`1` allow once, `2` always allow, `3` deny) when approval is needed. `--auto` approves remaining asks, while explicit `deny` rules still block.
+- `--allow` and `--deny` override rules for one run without saving. Use `jokod permissions` to inspect saved rules or `jokod permissions allow|deny|ask <tool[:target]>` to change them. Exact `tool:target` rules take precedence over tool rules, and `*` is the global fallback.
 
 ### API keys, env fallbacks and CLI overrides
 

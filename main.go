@@ -223,6 +223,8 @@ type (
 		prompt   string
 		reply    chan bool
 		diffInfo *DiffInfo // Diff information for display
+		tool     string
+		target   string
 	}
 	doneMsg    struct{ err error }
 	thoughtMsg struct{}
@@ -239,6 +241,7 @@ type Agent struct {
 	contextLimit        int // max tokens for context window
 	planMode            bool
 	store               *SessionStore
+	permissionOverrides map[string]string
 	sessionID           string
 	title               string
 
@@ -422,6 +425,27 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 	return msg, nil
 }
 
+func toolPermissionTarget(name string, args toolArgs) string {
+	switch name {
+	case "bash", "search":
+		return args.Command
+	case "read", "write", "edit", "fetch":
+		return args.Path
+	default:
+		return ""
+	}
+}
+
+func (a *Agent) permissionAction(tool, target string) string {
+	if action, ok := lookupPermissionAction(a.permissionOverrides, tool, target); ok {
+		return action
+	}
+	if a.store != nil {
+		return a.store.PermissionRule(tool, target)
+	}
+	return "ask"
+}
+
 // call runs one tool call, asking the user first if it can change things.
 // It always returns a result: the API rejects a tool call with no reply.
 func (a *Agent) call(ctx context.Context, tc ToolCall) string {
@@ -441,7 +465,16 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 	}
 
 	// Tools that need approval (modify files)
+	target := toolPermissionTarget(name, args)
 	needsApproval := name == "write" || name == "edit" || name == "bash"
+	if needsApproval {
+		switch a.permissionAction(name, target) {
+		case "allow":
+			needsApproval = false
+		case "deny":
+			return fmt.Sprintf("permission denied for %s", name)
+		}
+	}
 	var diffInfo *DiffInfo
 	if needsApproval {
 		startTime := time.Now()
@@ -483,7 +516,7 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 			detail = summary + "\n" + warning
 		}
 		reply := make(chan bool, 1)
-		a.send(approvalMsg{prompt: detail, reply: reply, diffInfo: diffInfo})
+		a.send(approvalMsg{prompt: detail, reply: reply, diffInfo: diffInfo, tool: name, target: target})
 		select {
 		case ok := <-reply:
 			if !ok {
@@ -737,6 +770,7 @@ func runTUI(opts cliOptions) error {
 	if err != nil {
 		return err
 	}
+	agent.permissionOverrides = opts.permissions
 	defer root.Close()
 
 	agent.sessionID = newAgentSessionID()
@@ -775,6 +809,7 @@ func runHeadless(opts cliOptions, stdout, stderr io.Writer, stdin io.Reader) err
 	if err != nil {
 		return err
 	}
+	agent.permissionOverrides = opts.permissions
 	defer root.Close()
 
 	agent.sessionID = newAgentSessionID()
@@ -802,11 +837,7 @@ func runHeadless(opts cliOptions, stdout, stderr io.Writer, stdin io.Reader) err
 				m.reply <- true
 				return
 			}
-			fmt.Fprintln(stderr, m.prompt)
-			fmt.Fprint(stderr, "Allow this? [y/n] ")
-			line, _ := reader.ReadString('\n')
-			ans := strings.ToLower(strings.TrimSpace(line))
-			m.reply <- ans == "y" || ans == "yes"
+			m.reply <- promptHeadlessApproval(&m, reader, stderr, store)
 		case doneMsg:
 			if m.err != nil {
 				runErr = m.err
@@ -880,6 +911,8 @@ func main() {
 		runErr = runModels(opts.modelsProvider)
 	case cmdSync:
 		runErr = runSyncModels(opts.syncSource)
+	case cmdPermissions:
+		runErr = runPermissions(opts)
 	case cmdRun:
 		runErr = runHeadless(opts, os.Stdout, os.Stderr, os.Stdin)
 	default:

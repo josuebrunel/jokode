@@ -63,6 +63,7 @@ type Config struct {
 	DefaultModel    string                     `json:"default_model"`
 	Providers       map[string]*Provider       `json:"providers"`
 	MCPServers      map[string]MCPServerConfig `json:"mcp_servers"`
+	Permissions     map[string]string          `json:"permissions,omitempty"`
 	Favorites       []FavoriteModel            `json:"favorites"`
 	DefaultAgentsMD string                     `json:"default_agents_md"`
 }
@@ -133,6 +134,10 @@ func cloneConfig(cfg *Config) *Config {
 			}
 		}
 		cp.MCPServers[name] = ns
+	}
+	cp.Permissions = make(map[string]string, len(cfg.Permissions))
+	for k, v := range cfg.Permissions {
+		cp.Permissions[k] = v
 	}
 	cp.Favorites = append([]FavoriteModel(nil), cfg.Favorites...)
 	return &cp
@@ -232,6 +237,11 @@ func seedDefaults(cfg *Config, db *sql.DB) (bool, error) {
 	}
 	if cfg.Favorites == nil {
 		cfg.Favorites = []FavoriteModel{}
+		changed = true
+	}
+	if cfg.Permissions == nil {
+		cfg.Permissions = make(map[string]string)
+	} else if normalizePermissionMap(cfg.Permissions) {
 		changed = true
 	}
 	imported, err := importConfigToCatalog(db, cfg)
@@ -346,9 +356,10 @@ func migrateLegacyMCPConfig(path string, data []byte) (*Config, error) {
 		return nil, fmt.Errorf("parse legacy config %s: %w", path, err)
 	}
 	cfg := &Config{
-		Providers:  make(map[string]*Provider),
-		MCPServers: make(map[string]MCPServerConfig),
-		Favorites:  []FavoriteModel{},
+		Providers:   make(map[string]*Provider),
+		MCPServers:  make(map[string]MCPServerConfig),
+		Permissions: make(map[string]string),
+		Favorites:   []FavoriteModel{},
 	}
 	for name, sc := range old.Servers {
 		cfg.MCPServers[name] = sc
@@ -580,9 +591,10 @@ func loadConfig(db *sql.DB) (*Config, bool, error) {
 
 	created := false
 	cfg := &Config{
-		Providers:  make(map[string]*Provider),
-		MCPServers: make(map[string]MCPServerConfig),
-		Favorites:  []FavoriteModel{},
+		Providers:   make(map[string]*Provider),
+		MCPServers:  make(map[string]MCPServerConfig),
+		Permissions: make(map[string]string),
+		Favorites:   []FavoriteModel{},
 	}
 	data, err := os.ReadFile(path)
 	switch {
@@ -715,6 +727,154 @@ func (s *SessionStore) ListModels(providerName string) ([]string, error) {
 		return nil, err
 	}
 	return catalogModelIDs(s.db, providerName)
+}
+
+func normalizePermissionAction(action string) string {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "allow", "always", "yes", "true":
+		return "allow"
+	case "deny", "no", "false", "block", "never":
+		return "deny"
+	case "ask", "":
+		return "ask"
+	default:
+		return ""
+	}
+}
+
+func permissionKey(tool, target string) string {
+	tool = strings.ToLower(strings.TrimSpace(tool))
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return tool
+	}
+	return tool + ":" + target
+}
+
+func splitPermissionKey(key string) (tool, target string) {
+	tool, target, _ = strings.Cut(key, ":")
+	return strings.ToLower(strings.TrimSpace(tool)), strings.TrimSpace(target)
+}
+
+func normalizePermissionMap(rules map[string]string) bool {
+	changed := false
+	next := make(map[string]string, len(rules))
+	for key, val := range rules {
+		tool, target := splitPermissionKey(key)
+		if tool == "" {
+			changed = true
+			continue
+		}
+		action := normalizePermissionAction(val)
+		if action == "" {
+			action = "ask"
+		}
+		nk := permissionKey(tool, target)
+		if nk != key || action != val {
+			changed = true
+		}
+		next[nk] = action
+	}
+	if len(next) != len(rules) {
+		changed = true
+	}
+	if changed {
+		clear(rules)
+		for k, v := range next {
+			rules[k] = v
+		}
+	}
+	return changed
+}
+
+func lookupPermissionAction(rules map[string]string, tool, target string) (string, bool) {
+	if len(rules) == 0 {
+		return "", false
+	}
+	tool = strings.ToLower(strings.TrimSpace(tool))
+	if tool == "" {
+		return "", false
+	}
+	keys := []string{permissionKey(tool, target), tool, "*"}
+	seen := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		val, ok := rules[key]
+		if !ok {
+			continue
+		}
+		action := normalizePermissionAction(val)
+		if action == "" {
+			action = "ask"
+		}
+		return action, true
+	}
+	return "", false
+}
+
+// PermissionRule returns the configured action (allow, ask or deny) for a tool
+// call target.
+func (s *SessionStore) PermissionRule(tool, target string) string {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if s.cfg == nil {
+		return "ask"
+	}
+	if action, ok := lookupPermissionAction(s.cfg.Permissions, tool, target); ok {
+		return action
+	}
+	return "ask"
+}
+
+// PermissionRules returns a copy of all configured permission rules.
+func (s *SessionStore) PermissionRules() map[string]string {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	out := make(map[string]string)
+	if s.cfg == nil {
+		return out
+	}
+	for k, v := range s.cfg.Permissions {
+		out[k] = v
+	}
+	return out
+}
+
+// SetPermissionRule saves a permission rule, including explicit ask overrides.
+func (s *SessionStore) SetPermissionRule(tool, target, action string) error {
+	tool = strings.ToLower(strings.TrimSpace(tool))
+	if tool == "" {
+		return fmt.Errorf("permission requires a tool")
+	}
+	rawAction := action
+	action = normalizePermissionAction(action)
+	if action == "" {
+		return fmt.Errorf("invalid permission action: %s", rawAction)
+	}
+	key := permissionKey(tool, target)
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if s.cfg == nil {
+		return fmt.Errorf("config not loaded")
+	}
+	prev := make(map[string]string, len(s.cfg.Permissions))
+	for k, v := range s.cfg.Permissions {
+		prev[k] = v
+	}
+	next := make(map[string]string, len(s.cfg.Permissions)+1)
+	for k, v := range s.cfg.Permissions {
+		next[k] = v
+	}
+	next[key] = action
+	s.cfg.Permissions = next
+	if err := saveConfigTo(s.cfgPath, s.cfg); err != nil {
+		s.cfg.Permissions = prev
+		return err
+	}
+	return nil
 }
 
 // ModelDisplayName returns the catalog display name for a model, or an empty

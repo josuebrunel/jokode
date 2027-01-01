@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 	"text/tabwriter"
 )
@@ -17,6 +19,7 @@ const (
 	cmdSessions
 	cmdModels
 	cmdSync
+	cmdPermissions
 	cmdRun
 )
 
@@ -30,6 +33,35 @@ type cliOptions struct {
 	syncSource     string
 	limit          int
 	autoApprove    bool
+	permissions    map[string]string
+	permissionAct  string
+	permissionRule string
+}
+
+type stringListFlag []string
+
+func (s *stringListFlag) String() string { return strings.Join(*s, ",") }
+
+func (s *stringListFlag) Set(v string) error {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return fmt.Errorf("value cannot be empty")
+	}
+	*s = append(*s, v)
+	return nil
+}
+
+func parsePermissionFlag(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", fmt.Errorf("permission requires a tool")
+	}
+	tool, target, _ := strings.Cut(raw, ":")
+	tool = strings.ToLower(strings.TrimSpace(tool))
+	if tool == "" {
+		return "", fmt.Errorf("permission requires a tool")
+	}
+	return permissionKey(tool, strings.TrimSpace(target)), nil
 }
 
 func parseArgs(args []string) (cliOptions, error) {
@@ -38,7 +70,7 @@ func parseArgs(args []string) (cliOptions, error) {
 	rest := args
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		switch args[0] {
-		case "init", "sessions", "resume", "continue", "models", "sync", "sync-models", "run":
+		case "init", "sessions", "resume", "continue", "models", "sync", "sync-models", "permissions", "run":
 			task = args[0]
 			if task == "sync-models" {
 				task = "sync"
@@ -73,6 +105,9 @@ func parseArgs(args []string) (cliOptions, error) {
 	fs.StringVar(&opts.runMessage, "p", "", "run a message headlessly")
 	fs.StringVar(&opts.runMessage, "prompt", "", "run a message headlessly")
 	fs.BoolVar(&opts.autoApprove, "auto", false, "auto-approve tool calls during run")
+	var allowFlags, denyFlags stringListFlag
+	fs.Var(&allowFlags, "allow", "allow tool or tool:target for this run (repeatable)")
+	fs.Var(&denyFlags, "deny", "deny tool or tool:target for this run (repeatable)")
 	fs.IntVar(&opts.limit, "limit", 50, "maximum sessions to list")
 	fs.IntVar(&opts.limit, "n", 50, "maximum sessions to list")
 	fs.StringVar(&opts.overrides.Provider, "provider", "", "provider for this run (not saved)")
@@ -98,7 +133,55 @@ func parseArgs(args []string) (cliOptions, error) {
 		}
 		opts.sessionID = resumeFlag
 	}
+	if len(allowFlags) > 0 || len(denyFlags) > 0 {
+		opts.permissions = make(map[string]string, len(allowFlags)+len(denyFlags))
+		for _, raw := range allowFlags {
+			key, err := parsePermissionFlag(raw)
+			if err != nil {
+				return opts, err
+			}
+			if prev, ok := opts.permissions[key]; ok && prev != "allow" {
+				return opts, fmt.Errorf("conflicting permission for %s", key)
+			}
+			opts.permissions[key] = "allow"
+		}
+		for _, raw := range denyFlags {
+			key, err := parsePermissionFlag(raw)
+			if err != nil {
+				return opts, err
+			}
+			if prev, ok := opts.permissions[key]; ok && prev != "deny" {
+				return opts, fmt.Errorf("conflicting permission for %s", key)
+			}
+			opts.permissions[key] = "deny"
+		}
+	}
 	argsLeft := fs.Args()
+	if task == "permissions" {
+		opts.command = cmdPermissions
+		opts.permissionAct = "list"
+		switch len(argsLeft) {
+		case 0:
+		case 1:
+			if strings.ToLower(argsLeft[0]) != "list" {
+				return opts, fmt.Errorf("usage: jokod permissions [list | allow|deny|ask <tool[:target]>]")
+			}
+		case 2:
+			action := strings.ToLower(argsLeft[0])
+			if action != "allow" && action != "deny" && action != "ask" {
+				return opts, fmt.Errorf("unknown permission action: %s", argsLeft[0])
+			}
+			key, err := parsePermissionFlag(argsLeft[1])
+			if err != nil {
+				return opts, err
+			}
+			opts.permissionAct = action
+			opts.permissionRule = key
+		default:
+			return opts, fmt.Errorf("usage: jokod permissions [list | allow|deny|ask <tool[:target]>]")
+		}
+		argsLeft = nil
+	}
 	switch task {
 	case "init":
 		opts.command = cmdInit
@@ -113,6 +196,8 @@ func parseArgs(args []string) (cliOptions, error) {
 			opts.modelsProvider = argsLeft[0]
 			argsLeft = argsLeft[1:]
 		}
+	case "permissions":
+		// parsed above
 	case "sync":
 		opts.command = cmdSync
 		if positional != "" {
@@ -213,7 +298,7 @@ func parseArgs(args []string) (cliOptions, error) {
 	}
 
 	switch opts.command {
-	case cmdInit, cmdSessions, cmdModels, cmdSync:
+	case cmdInit, cmdSessions, cmdModels, cmdSync, cmdPermissions:
 		if opts.sessionID != "" || opts.continueLast || runFlagSet {
 			return opts, fmt.Errorf("command cannot be combined with resume, continue or run")
 		}
@@ -300,4 +385,74 @@ func runModels(providerFilter string) error {
 	}
 	defer store.Close()
 	return writeModels(os.Stdout, store, providerFilter)
+}
+
+func promptHeadlessApproval(msg *approvalMsg, reader *bufio.Reader, stderr io.Writer, store *SessionStore) bool {
+	if msg.tool != "" {
+		fmt.Fprintf(stderr, "\nPermission required: %s\n", msg.tool)
+	} else {
+		fmt.Fprintln(stderr)
+	}
+	fmt.Fprintln(stderr, msg.prompt)
+	for i, choice := range approvalChoices {
+		fmt.Fprintf(stderr, "  %d) %s\n", i+1, choice)
+	}
+	for {
+		fmt.Fprint(stderr, "Select [1-3]: ")
+		line, err := reader.ReadString('\n')
+		if err != nil && strings.TrimSpace(line) == "" {
+			return false
+		}
+		switch strings.ToLower(strings.TrimSpace(line)) {
+		case "1", "y", "yes", "allow", "once":
+			return true
+		case "2", "a", "always", "always allow":
+			if store != nil && msg.tool != "" {
+				if saveErr := store.SetPermissionRule(msg.tool, msg.target, "allow"); saveErr != nil {
+					fmt.Fprintf(stderr, "Failed to save permission: %v\n", saveErr)
+				}
+			}
+			return true
+		case "3", "n", "no", "deny", "d", "":
+			return false
+		default:
+			fmt.Fprintln(stderr, "Enter 1, 2, or 3")
+		}
+	}
+}
+
+func writePermissions(w io.Writer, store *SessionStore) error {
+	rules := store.PermissionRules()
+	keys := make([]string, 0, len(rules))
+	for key := range rules {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	if len(keys) == 0 {
+		fmt.Fprintln(w, "No custom permission rules (write, edit and bash ask by default)")
+		return nil
+	}
+	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "RULE\tACTION")
+	for _, key := range keys {
+		fmt.Fprintf(tw, "%s\t%s\n", key, rules[key])
+	}
+	return tw.Flush()
+}
+
+func runPermissions(opts cliOptions) error {
+	store, err := NewSessionStore()
+	if err != nil {
+		return fmt.Errorf("session store: %w", err)
+	}
+	defer store.Close()
+	if opts.permissionAct == "" || opts.permissionAct == "list" {
+		return writePermissions(os.Stdout, store)
+	}
+	tool, target := splitPermissionKey(opts.permissionRule)
+	if err := store.SetPermissionRule(tool, target, opts.permissionAct); err != nil {
+		return err
+	}
+	fmt.Printf("Permission %s: %s\n", opts.permissionRule, opts.permissionAct)
+	return nil
 }
