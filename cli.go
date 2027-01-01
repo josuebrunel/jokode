@@ -21,6 +21,7 @@ const (
 	cmdSync
 	cmdPermissions
 	cmdRun
+	cmdHelp
 )
 
 type cliOptions struct {
@@ -70,7 +71,7 @@ func parseArgs(args []string) (cliOptions, error) {
 	rest := args
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		switch args[0] {
-		case "init", "sessions", "resume", "continue", "models", "sync", "sync-models", "permissions", "run":
+		case "init", "sessions", "resume", "continue", "models", "sync", "sync-models", "permissions", "run", "help":
 			task = args[0]
 			if task == "sync-models" {
 				task = "sync"
@@ -105,6 +106,9 @@ func parseArgs(args []string) (cliOptions, error) {
 	fs.StringVar(&opts.runMessage, "p", "", "run a message headlessly")
 	fs.StringVar(&opts.runMessage, "prompt", "", "run a message headlessly")
 	fs.BoolVar(&opts.autoApprove, "auto", false, "auto-approve tool calls during run")
+	var helpFlag bool
+	fs.BoolVar(&helpFlag, "h", false, "show help")
+	fs.BoolVar(&helpFlag, "help", false, "show help")
 	var allowFlags, denyFlags stringListFlag
 	fs.Var(&allowFlags, "allow", "allow tool or tool:target for this run (repeatable)")
 	fs.Var(&denyFlags, "deny", "deny tool or tool:target for this run (repeatable)")
@@ -119,6 +123,10 @@ func parseArgs(args []string) (cliOptions, error) {
 	fs.StringVar(&opts.syncSource, "url", "", "catalog URL for sync")
 	if err := fs.Parse(rest); err != nil {
 		return opts, err
+	}
+	if helpFlag || task == "help" {
+		opts.command = cmdHelp
+		return opts, nil
 	}
 	runFlagSet := false
 	fs.Visit(func(f *flag.Flag) {
@@ -233,6 +241,8 @@ func parseArgs(args []string) (cliOptions, error) {
 		opts.command = cmdTUI
 	case "run":
 		opts.command = cmdRun
+	case "help":
+		opts.command = cmdHelp
 	}
 	if len(argsLeft) > 0 {
 		switch task {
@@ -318,6 +328,53 @@ func parseArgs(args []string) (cliOptions, error) {
 		}
 	}
 	return opts, nil
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprintln(w, "Usage: jokod [command] [flags]")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Commands:")
+	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+	commands := []struct{ name, desc string }{
+		{"init", "Create config and database, seed providers"},
+		{"sessions", "List saved sessions (use -n/--limit)"},
+		{"resume <id>", "Resume a saved session in the TUI"},
+		{"continue", "Continue the most recent session"},
+		{"models [provider]", "List available provider/model pairs"},
+		{"run [flags] <message>", "Run headlessly; asks for tool permissions unless --auto"},
+		{"sync [source]", "Sync catalog.json from a URL or local path into SQLite"},
+		{"permissions [list]", "List saved permission rules"},
+		{"permissions allow|deny|ask <tool[:target]>", "Save a permission rule"},
+		{"help", "Show this help"},
+	}
+	for _, c := range commands {
+		fmt.Fprintf(tw, "  %s\t%s\n", c.name, c.desc)
+	}
+	tw.Flush()
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Flags:")
+	flags := []struct{ name, desc string }{
+		{"-h, --help", "Show this help"},
+		{"--init", "Initialize config and database"},
+		{"--sessions, --list-sessions", "List saved sessions"},
+		{"--models", "List available models"},
+		{"--resume, --session, -s <id>", "Resume a session by ID"},
+		{"--continue, -c", "Continue the last session"},
+		{"--run, -p, --prompt <message>", "Run headlessly with a message"},
+		{"--auto", "Auto-approve tool calls during headless run"},
+		{"--allow <tool[:target]>", "Allow a tool for this run (repeatable)"},
+		{"--deny <tool[:target]>", "Deny a tool for this run (repeatable)"},
+		{"--provider <name>", "Provider override for this run"},
+		{"--model <name>", "Model override for this run"},
+		{"--variant <name>", "Reasoning variant override for this run"},
+		{"--base-url <url>", "Base URL override for this run"},
+		{"--sync [--source|--catalog|--url <source>]", "Sync the model catalog"},
+		{"-n, --limit <count>", "Maximum sessions to list"},
+	}
+	for _, f := range flags {
+		fmt.Fprintf(tw, "  %s\t%s\n", f.name, f.desc)
+	}
+	tw.Flush()
 }
 
 func printSessions(w io.Writer, sessions []SessionSummary) {

@@ -133,3 +133,75 @@ func TestRunHeadlessStreamsAndSavesSession(t *testing.T) {
 		t.Errorf("assistant content = %q", loaded.Messages[len(loaded.Messages)-1].Content)
 	}
 }
+
+func TestHelpListsCommands(t *testing.T) {
+	for _, args := range [][]string{{"-h"}, {"--help"}, {"help"}} {
+		opts, err := parseArgs(args)
+		if err != nil || opts.command != cmdHelp {
+			t.Errorf("parseArgs(%v) = %+v, %v; want cmdHelp", args, opts, err)
+		}
+	}
+	opts, err := parseArgs([]string{"run", "--help"})
+	if err != nil || opts.command != cmdHelp {
+		t.Errorf("parseArgs(run --help) = %+v, %v; want cmdHelp", opts, err)
+	}
+
+	var buf bytes.Buffer
+	printUsage(&buf)
+	out := buf.String()
+	for _, want := range []string{
+		"Usage: jokod",
+		"Commands:",
+		"init",
+		"sessions",
+		"resume <id>",
+		"continue",
+		"models [provider]",
+		"run [flags] <message>",
+		"sync [source]",
+		"permissions",
+		"help",
+		"--allow",
+		"--auto",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("usage output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestSaveAgentSessionRequiresExchange(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	clearConfigEnv(t)
+	store, err := NewSessionStore()
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+	defer store.Close()
+
+	cases := []struct {
+		name      string
+		history   []Message
+		wantSaved bool
+	}{
+		{"system only", []Message{{Role: "system", Content: "sys"}}, false},
+		{"user only", []Message{{Role: "system", Content: "sys"}, {Role: "user", Content: "hi"}}, false},
+		{"user and assistant", []Message{{Role: "system", Content: "sys"}, {Role: "user", Content: "hi"}, {Role: "assistant", Content: "hello"}}, true},
+	}
+	for i, tc := range cases {
+		agent := &Agent{
+			history:   tc.history,
+			sessionID: fmt.Sprintf("sess-exchange-%d", i),
+			title:     tc.name,
+			model:     "test-model",
+		}
+		if err := saveAgentSession(store, agent, 0); err != nil {
+			t.Fatalf("%s: saveAgentSession: %v", tc.name, err)
+		}
+		if _, err := store.LoadSession(agent.sessionID); tc.wantSaved && err != nil {
+			t.Errorf("%s: session should be saved: %v", tc.name, err)
+		} else if !tc.wantSaved && err == nil {
+			t.Errorf("%s: session should not be saved", tc.name)
+		}
+	}
+}

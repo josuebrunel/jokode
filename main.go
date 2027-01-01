@@ -739,8 +739,21 @@ func prepareRuntime(store *SessionStore, overrides RuntimeOverrides) (*Agent, *o
 	return agent, root, nil
 }
 
+func sessionHasExchange(history []Message) bool {
+	hasUser, hasAssistant := false, false
+	for _, msg := range history {
+		switch msg.Role {
+		case "user":
+			hasUser = true
+		case "assistant":
+			hasAssistant = true
+		}
+	}
+	return hasUser && hasAssistant
+}
+
 func saveAgentSession(store *SessionStore, agent *Agent, createdAt int64) error {
-	if len(agent.history) <= 1 { // More than just system prompt
+	if !sessionHasExchange(agent.history) {
 		return nil
 	}
 	return store.SaveSession(&Session{
@@ -913,6 +926,8 @@ func main() {
 		runErr = runSyncModels(opts.syncSource)
 	case cmdPermissions:
 		runErr = runPermissions(opts)
+	case cmdHelp:
+		printUsage(os.Stdout)
 	case cmdRun:
 		runErr = runHeadless(opts, os.Stdout, os.Stderr, os.Stdin)
 	default:
