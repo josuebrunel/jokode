@@ -68,13 +68,14 @@ go build -o jokod .
 - **Output filter**: Strips ANSI, collapses repeats, caps at 8K (head+tail), special handling for `go test`
 - **Token accounting**: Input/cached/output tokens per turn and per session
 - **History pruning**: At 70% context, stubs old tool results then summarizes older turns
-- **Plan/Build modes**: Tab to switch; plan mode refuses write/edit, bash stays with approval
+- **Plan/Build modes**: Tab to switch; Build is green, Plan is blue, and plan mode refuses write/edit while bash stays with approval
 - **Project notes**: Loads `AGENTS.md` at startup (4K cap), falling back to a built-in harness note or `default_agents_md` in `config.json`
 - **JSON config**: Secrets, active selections, MCP servers, favorites, and provider overrides live in `~/.jokod/config.json` (0600); env vars are fallbacks
 - **One-off CLI overrides**: `--provider`, `--model`, `--variant`, and `--base-url` for a single run without saving
 - **Model picker**: `/models` opens a searchable modal with Favorites pinned on top, provider labels, favorite/unfavorite with `Ctrl+F`, and variant cycling with `Ctrl+V`
 - **Model variants**: Optional reasoning effort/variant saved in config or set with `/variant`
-- **Slash commands**: `/clear`, `/compact`, `/init`, `/provider`, `/models`, `/variant`, `/exit`, `/quit`, `/sessions`, `/resume`, `/search`
+- **Slash commands**: `/clear`, `/compact`, `/copy`, `/init`, `/provider`, `/models`, `/variant`, `/exit`, `/quit`, `/sessions`, `/resume`, `/search`
+- **Clipboard**: Drag in the transcript to select and copy text; `/copy` copies the last assistant response
 - **Command autocomplete**: Type `/` to open the command menu; Up/Down navigate, Tab completes, Enter runs or asks for arguments
 - **Sessions & search**: SQLite at `~/.jokod/jokod.db` with FTS5 full-text search
 - **Web tools**: Search (DuckDuckGo) and fetch (HTML to Markdown, passage selection, caching, host approval)
@@ -88,7 +89,8 @@ go build -o jokod .
 | `Tab` | Toggle Plan/Build mode (when the command menu is closed) |
 | `Up` / `Down` | Move command selection (when the command menu is open) |
 | `Tab` / `Enter` | Complete or run the selected command (when the menu is open) |
-| `Esc` | Dismiss the command menu |
+| `Esc` | Dismiss the command menu, selection, or active run |
+| Mouse drag | Select transcript text and copy it to the clipboard on release |
 | `Ctrl+O` | Toggle tool call details |
 | `PgUp` / `PgDn` | Scroll transcript |
 | `Up` / `Down` | Navigate model picker (when open) |
@@ -99,6 +101,7 @@ go build -o jokod .
 | `Esc` | Close the model picker or cancel the API key prompt |
 | `/clear` | Clear history |
 | `/compact` | Prune history now |
+| `/copy` | Copy the last assistant response to the clipboard |
 | `/init` | Initialize a new session |
 | `/provider [name]` | List or switch providers |
 | `/models [provider]` | Open model picker (optionally filtered by provider) |
@@ -236,7 +239,8 @@ go build -o jokod .
 ```
 jokode/
 ├── main.go         # Agent loop, LLM client, tools, entry point
-├── ui.go           # Bubble Tea TUI, command menu
+├── ui.go           # Bubble Tea TUI, command menu, transcript selection
+├── clipboard.go    # Clipboard copy with OSC 52 fallback
 ├── cli.go          # CLI commands/flags: sessions, resume, continue, models, run
 ├── picker.go       # Searchable model picker with favorites
 ├── catalog.go      # Embedded catalog.json + SQLite catalog sync

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"image/color"
 	"os"
 	"os/exec"
 	"strconv"
@@ -14,23 +15,26 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // ---------------------------------------------------------------- theme
 
 var (
-	panel  = lipgloss.Color("#161616")
-	field  = lipgloss.Color("#1f1f1f")
-	fg     = lipgloss.Color("#e6e6e6")
-	dim    = lipgloss.Color("#808080")
-	blue   = lipgloss.Color("#7aa2f7")
-	green  = lipgloss.Color("#9ece6a")
-	orange = lipgloss.Color("#ffaa44")
+	panel    = lipgloss.Color("#161616")
+	field    = lipgloss.Color("#1f1f1f")
+	fg       = lipgloss.Color("#e6e6e6")
+	dim      = lipgloss.Color("#808080")
+	blue     = lipgloss.Color("#7aa2f7")
+	green    = lipgloss.Color("#9ece6a")
+	orange   = lipgloss.Color("#ffaa44")
+	selectBg = lipgloss.Color("#2b4a7a")
 
-	text   = lipgloss.NewStyle().Foreground(fg)
-	muted  = lipgloss.NewStyle().Foreground(dim)
-	strong = lipgloss.NewStyle().Foreground(fg).Bold(true)
-	warn   = lipgloss.NewStyle().Foreground(orange).Bold(true)
+	text           = lipgloss.NewStyle().Foreground(fg)
+	muted          = lipgloss.NewStyle().Foreground(dim)
+	strong         = lipgloss.NewStyle().Foreground(fg).Bold(true)
+	warn           = lipgloss.NewStyle().Foreground(orange).Bold(true)
+	selectionStyle = lipgloss.NewStyle().Background(selectBg).Foreground(fg)
 )
 
 const sideWidth = 40
@@ -38,11 +42,11 @@ const sideWidth = 40
 var spinner = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 // leftBar is the opencode look: a thick coloured bar on a filled panel.
-func leftBar(bg string, width int) lipgloss.Style {
+func leftBar(bg string, width int, accent color.Color) lipgloss.Style {
 	c := lipgloss.Color(bg)
 	return lipgloss.NewStyle().
 		Border(lipgloss.ThickBorder(), false, false, false, true).
-		BorderForeground(blue).
+		BorderForeground(accent).
 		Background(c).
 		Width(width)
 }
@@ -87,6 +91,17 @@ type block struct {
 	text string
 }
 
+type selectionPos struct {
+	row, col int
+}
+
+type textSelection struct {
+	active   bool
+	dragging bool
+	anchor   selectionPos
+	cursor   selectionPos
+}
+
 type tickMsg int // carries the run number, so old tickers die
 
 type commandInfo struct {
@@ -98,6 +113,7 @@ type commandInfo struct {
 var slashCommands = []commandInfo{
 	{name: "/clear", desc: "Clear history"},
 	{name: "/compact", desc: "Prune history now"},
+	{name: "/copy", desc: "Copy last response"},
 	{name: "/init", desc: "Initialize a new session"},
 	{name: "/provider", desc: "List or switch providers"},
 	{name: "/models", desc: "Open model picker"},
@@ -123,6 +139,8 @@ type model struct {
 	showSearch   bool               // showing search results
 	picker       *modelPicker
 	keyPrompt    *apiKeyPrompt
+	sel          textSelection
+	notice       string
 
 	completeIdx       int
 	completeDismissed bool
@@ -284,6 +302,7 @@ func (m *model) add(kind, s string) {
 // render rebuilds the transcript. Runs of tool calls and thoughts fold into
 // one "+ 16 commands, 4 thoughts" line unless expanded.
 func (m *model) render() {
+	m.clearSelection()
 	follow := m.view.AtBottom()
 	var out []string
 	var tools, thoughts int
@@ -312,7 +331,7 @@ func (m *model) render() {
 		flush()
 		switch b.kind {
 		case "user":
-			out = append(out, leftBar("#161616", m.mainW()).Padding(1, 2).Foreground(fg).Render(b.text))
+			out = append(out, leftBar("#161616", m.mainW(), blue).Padding(1, 2).Foreground(fg).Render(b.text))
 		case "tool":
 			out = append(out, muted.Render("  $ "+b.text))
 		case "meta":
@@ -401,6 +420,14 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 		m.agent.pruneHistory()
 		m.add("meta", "History compacted")
 		return nil
+	case "/copy":
+		text := m.lastAssistantText()
+		if text == "" {
+			m.add("warn", "Nothing to copy")
+			return nil
+		}
+		m.notice = "Copied last response to clipboard"
+		return copyToClipboard(text)
 	case "/variant":
 		if len(parts) < 2 {
 			m.add("warn", "Usage: /variant <name>")
@@ -610,6 +637,144 @@ func (m *model) searchMessages(query string) tea.Cmd {
 	return nil
 }
 
+func (m *model) lastAssistantText() string {
+	for i := len(m.blocks) - 1; i >= 0; i-- {
+		if m.blocks[i].kind == "assistant" {
+			if text := strings.TrimSpace(m.blocks[i].text); text != "" {
+				return text
+			}
+		}
+	}
+	if m.agent != nil {
+		for i := len(m.agent.history) - 1; i >= 0; i-- {
+			if m.agent.history[i].Role == "assistant" {
+				if text := strings.TrimSpace(m.agent.history[i].Content); text != "" {
+					return text
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (m *model) clearSelection() {
+	m.sel = textSelection{}
+}
+
+func (m *model) pointInViewport(x, y int) bool {
+	if m.width == 0 || m.height == 0 || m.view.Height() == 0 {
+		return false
+	}
+	return x >= 2 && x < 2+m.mainW() && y >= 0 && y < m.view.Height()
+}
+
+func (m *model) clampViewportPoint(x, y int) selectionPos {
+	col := x - 2
+	if col < 0 {
+		col = 0
+	}
+	if w := m.mainW(); col >= w {
+		col = max(w-1, 0)
+	}
+	row := y
+	if row < 0 {
+		row = 0
+	}
+	if h := m.view.Height(); h > 0 && row >= h {
+		row = h - 1
+	}
+	return selectionPos{row: row, col: col}
+}
+
+func (m *model) selectionBounds() (selectionPos, selectionPos, bool) {
+	if !m.sel.active {
+		return selectionPos{}, selectionPos{}, false
+	}
+	start, end := m.sel.anchor, m.sel.cursor
+	if start.row > end.row || (start.row == end.row && start.col > end.col) {
+		start, end = end, start
+	}
+	return start, end, true
+}
+
+func (m *model) selectionText() string {
+	start, end, ok := m.selectionBounds()
+	if !ok || start == end {
+		return ""
+	}
+	rows := strings.Split(ansi.Strip(m.view.View()), "\n")
+	var parts []string
+	for row := start.row; row <= end.row && row < len(rows); row++ {
+		if row < 0 {
+			continue
+		}
+		plain := strings.TrimRight(rows[row], " ")
+		width := ansi.StringWidth(plain)
+		startCol, endCol := 0, width
+		if row == start.row {
+			startCol = start.col
+		}
+		if row == end.row {
+			endCol = end.col + 1
+		}
+		if startCol < 0 {
+			startCol = 0
+		}
+		if endCol > width {
+			endCol = width
+		}
+		if endCol <= startCol || startCol >= width {
+			parts = append(parts, "")
+			continue
+		}
+		parts = append(parts, strings.TrimRight(ansi.Cut(plain, startCol, endCol), " "))
+	}
+	return strings.TrimRight(strings.Join(parts, "\n"), "\n")
+}
+
+func (m *model) highlightSelection(content string) string {
+	start, end, ok := m.selectionBounds()
+	if !ok || start == end {
+		return content
+	}
+	lines := strings.Split(content, "\n")
+	for row := start.row; row <= end.row && row < len(lines); row++ {
+		if row < 0 {
+			continue
+		}
+		plain := strings.TrimRight(ansi.Strip(lines[row]), " ")
+		width := ansi.StringWidth(plain)
+		if width == 0 {
+			continue
+		}
+		startCol, endCol := 0, width
+		if row == start.row {
+			startCol = start.col
+		}
+		if row == end.row {
+			endCol = end.col + 1
+		}
+		if startCol < 0 {
+			startCol = 0
+		}
+		if endCol > width {
+			endCol = width
+		}
+		if endCol <= startCol || startCol >= width {
+			continue
+		}
+		lines[row] = lipgloss.StyleRanges(lines[row], lipgloss.NewRange(startCol, endCol, selectionStyle))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (m *model) modeLabelColor() (string, color.Color) {
+	if m.planMode {
+		return "Plan", blue
+	}
+	return "Build", green
+}
+
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	switch msg := msg.(type) {
@@ -659,9 +824,43 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.add("meta", fmt.Sprintf("Build · %s · %s", m.agent.model, time.Since(m.started).Round(100*time.Millisecond)))
 		return m, nil
 	case tea.MouseWheelMsg:
+		m.clearSelection()
+		m.notice = ""
 		m.view, cmd = m.view.Update(msg)
 		return m, cmd
+	case tea.MouseClickMsg:
+		if (m.picker != nil && m.picker.open) || m.keyPrompt != nil {
+			return m, nil
+		}
+		m.notice = ""
+		if msg.Button == tea.MouseLeft && m.pointInViewport(msg.X, msg.Y) {
+			pos := m.clampViewportPoint(msg.X, msg.Y)
+			m.sel = textSelection{active: true, dragging: true, anchor: pos, cursor: pos}
+		} else {
+			m.clearSelection()
+		}
+		return m, nil
+	case tea.MouseMotionMsg:
+		if m.sel.dragging {
+			m.sel.cursor = m.clampViewportPoint(msg.X, msg.Y)
+		}
+		return m, nil
+	case tea.MouseReleaseMsg:
+		if m.sel.dragging {
+			m.sel.cursor = m.clampViewportPoint(msg.X, msg.Y)
+			m.sel.dragging = false
+			text := m.selectionText()
+			if m.sel.anchor == m.sel.cursor || text == "" {
+				m.clearSelection()
+				return m, nil
+			}
+			m.notice = "Copied selection to clipboard"
+			return m, copyToClipboard(text)
+		}
+		return m, nil
 	case tea.KeyPressMsg:
+		m.notice = ""
+		m.clearSelection()
 		if m.keyPrompt != nil {
 			if msg.String() == "ctrl+c" {
 				if m.cancel != nil {
@@ -775,24 +974,21 @@ func (m *model) waiting() string {
 			text.Render(" "+short("Waiting for "+m.agent.model+"…", m.mainW()/2)) +
 			muted.Render(fmt.Sprintf(" (%ds · ↓ ~%s tokens · esc to interrupt)",
 				int(time.Since(m.started).Seconds()), kilo(m.chars/4)))
+	case m.notice != "":
+		return muted.Render(m.notice)
 	}
 	return ""
 }
 
 func (m *model) prompt() string {
 	on := lipgloss.NewStyle().Background(field)
-	modeLabel := "Build"
-	modeColor := blue
-	if m.planMode {
-		modeLabel = "Plan"
-		modeColor = orange
-	}
-	meta := on.Foreground(modeColor).Render(modeLabel) + on.Foreground(dim).Render(" · ") +
+	modeLabel, modeColor := m.modeLabelColor()
+	meta := on.Foreground(modeColor).Bold(true).Render(modeLabel) + on.Foreground(dim).Render(" · ") +
 		on.Foreground(fg).Render(short(m.agent.model, m.mainW()-30))
 	if m.agent.effort != "" {
 		meta += on.Foreground(dim).Render(" · ") + on.Foreground(orange).Bold(true).Render(m.agent.effort)
 	}
-	return leftBar("#1f1f1f", m.mainW()).Padding(1, 2, 0, 2).Render(m.input.View() + "\n" + meta)
+	return leftBar("#1f1f1f", m.mainW(), modeColor).Padding(1, 2, 0, 2).Render(m.input.View() + "\n" + meta)
 }
 
 func (m *model) status() string {
@@ -847,6 +1043,9 @@ func (m *model) View() tea.View {
 	var screen string
 	if m.width > 0 {
 		mainView := m.view.View()
+		if m.sel.active {
+			mainView = m.highlightSelection(mainView)
+		}
 		pickerOpen := m.picker != nil && m.picker.open
 		keyPromptOpen := m.keyPrompt != nil
 		switch {
