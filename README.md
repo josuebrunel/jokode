@@ -4,10 +4,10 @@ A slim, token-saving coding agent in Go with a Bubble Tea v2 TUI. Talks to any O
 
 <p align="center">
   <a href="https://github.com/josuebrunel/jokode/actions/workflows/ci.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/josuebrunel/jokode/ci.yml?branch=master&style=for-the-badge&label=CI" alt="CI status">
+    <img src="https://img.shields.io/github/actions/workflow/status/josuebrunel/jokode/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI status">
   </a>
   <a href="https://github.com/josuebrunel/jokode/actions/workflows/test.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/josuebrunel/jokode/test.yml?branch=master&style=for-the-badge&label=Test" alt="Test status">
+    <img src="https://img.shields.io/github/actions/workflow/status/josuebrunel/jokode/test.yml?branch=main&style=for-the-badge&label=Test" alt="Test status">
   </a>
   <a href="https://go.dev">
     <img src="https://img.shields.io/badge/Go-1.27.4-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go 1.27.4">
@@ -175,7 +175,7 @@ Default providers are seeded from the embedded catalog (`catalog.json`) on first
 The repository ships `catalog.json`, generated from the `opencode/models.dev` snapshot with main providers and recent tool-capable models. jokod embeds this snapshot for offline use and syncs it into SQLite on startup. To update from the public repo without rebuilding:
 
 ```bash
-jokod sync                                  # fetch master catalog.json from GitHub
+jokod sync                                  # fetch main catalog.json from GitHub
 jokod sync ./catalog.json                   # or sync from a local file
 jokod sync --source https://example.com/catalog.json
 ```

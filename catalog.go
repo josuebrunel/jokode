@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const defaultCatalogURL = "https://raw.githubusercontent.com/josuebrunel/jokode/master/catalog.json"
+const defaultCatalogURL = "https://raw.githubusercontent.com/josuebrunel/jokode/main/catalog.json"
 
 //go:embed catalog.json
 var catalogFS embed.FS
