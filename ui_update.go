@@ -164,7 +164,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.view, cmd = m.view.Update(msg)
 		return m, cmd
 	case tea.MouseClickMsg:
-		if (m.picker != nil && m.picker.open) || m.variantPicker != nil || m.keyPrompt != nil {
+		if (m.picker != nil && m.picker.open) || m.variantPicker != nil || m.listPicker != nil || m.keyPrompt != nil {
 			return m, nil
 		}
 		m.notice = ""
@@ -212,11 +212,17 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.picker.appendText(strings.ReplaceAll(clean(msg.Content), "\n", " "))
 			return m, nil
 		}
+		if m.listPicker != nil {
+			m.listPicker.appendText(strings.ReplaceAll(clean(msg.Content), "\n", " "))
+			return m, nil
+		}
 	case clipboardReadErrMsg:
 		if m.keyPrompt != nil {
 			m.keyPrompt.err = "Clipboard paste failed: " + msg.err.Error()
 		} else if m.picker != nil && m.picker.open {
 			m.picker.err = "Clipboard paste failed: " + msg.err.Error()
+		} else if m.listPicker != nil {
+			m.listPicker.err = "Clipboard paste failed: " + msg.err.Error()
 		}
 		return m, nil
 	case tea.KeyPressMsg:
@@ -248,6 +254,15 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Quit
 			}
 			return m, m.handlePickerKey(msg.String(), msg.Text)
+		}
+		if m.listPicker != nil {
+			if msg.String() == "ctrl+c" {
+				if m.cancel != nil {
+					m.cancel()
+				}
+				return m, tea.Quit
+			}
+			return m, m.handleListPickerKey(msg.String(), msg.Text)
 		}
 		if m.pending != nil {
 			if msg.String() == "ctrl+c" {

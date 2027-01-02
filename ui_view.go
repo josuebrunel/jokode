@@ -82,6 +82,7 @@ func (m *model) View() tea.View {
 		}
 		pickerOpen := m.picker != nil && m.picker.open
 		variantOpen := m.variantPicker != nil
+		listPickerOpen := m.listPicker != nil
 		keyPromptOpen := m.keyPrompt != nil
 		switch {
 		case keyPromptOpen:
@@ -90,9 +91,11 @@ func (m *model) View() tea.View {
 			mainView = lipgloss.Place(m.mainW(), max(m.height-9, 1), lipgloss.Center, lipgloss.Center, m.variantPickerView())
 		case pickerOpen:
 			mainView = lipgloss.Place(m.mainW(), max(m.height-9, 1), lipgloss.Center, lipgloss.Center, m.pickerView())
+		case listPickerOpen:
+			mainView = lipgloss.Place(m.mainW(), max(m.height-9, 1), lipgloss.Center, lipgloss.Center, m.listPickerView())
 		}
 		parts := []string{mainView, "", m.waiting()}
-		if !pickerOpen && !variantOpen && !keyPromptOpen {
+		if !pickerOpen && !variantOpen && !listPickerOpen && !keyPromptOpen {
 			if c := m.completionView(); c != "" {
 				parts = append(parts, "", c)
 			}

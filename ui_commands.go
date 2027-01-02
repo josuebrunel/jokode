@@ -135,8 +135,7 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 		return nil
 	case "/provider":
 		if len(parts) < 2 {
-			m.showProviders()
-			return nil
+			return m.openProviderPicker()
 		}
 		return m.switchProvider(strings.ToLower(parts[1]))
 	case "/models":
@@ -149,8 +148,7 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 		return m.showSessionList()
 	case "/resume":
 		if len(parts) < 2 {
-			m.add("warn", "Usage: /resume <session-id>")
-			return nil
+			return m.openSessionPicker()
 		}
 		return m.resumeSession(parts[1])
 	case "/search":
@@ -202,32 +200,7 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 }
 
 func (m *model) showProviders() {
-	if m.store == nil {
-		m.add("warn", "Session store not available")
-		return
-	}
-	providers, err := m.store.ListProviders()
-	if err != nil {
-		m.add("warn", fmt.Sprintf("Failed to list providers: %v", err))
-		return
-	}
-	active, _ := m.store.ActiveProviderName()
-	lines := []string{"Providers:"}
-	for _, p := range providers {
-		marker := "  "
-		if p.Name == active {
-			marker = "* "
-		}
-		keyState := "missing " + p.APIKeyEnv
-		if resolveAPIKey(&p) != "" {
-			keyState = "key set"
-		}
-		lines = append(lines, fmt.Sprintf("%s%-10s %-50s %s (model %s)",
-			marker, p.Name, p.BaseURL, keyState, p.DefaultModel))
-	}
-	lines = append(lines, "\nUse /provider <name> to switch")
-	m.blocks = []block{{kind: "meta", text: strings.Join(lines, "\n")}}
-	m.render()
+	_ = m.openProviderPicker()
 }
 
 func (m *model) switchProvider(name string) tea.Cmd {
@@ -266,31 +239,7 @@ func (m *model) switchProvider(name string) tea.Cmd {
 }
 
 func (m *model) showSessionList() tea.Cmd {
-	if m.store == nil {
-		m.add("warn", "Session store not available")
-		return nil
-	}
-	sessions, err := m.store.ListSessions(20)
-	if err != nil {
-		m.add("warn", fmt.Sprintf("Failed to list sessions: %v", err))
-		return nil
-	}
-	if len(sessions) == 0 {
-		m.add("meta", "No sessions found")
-		return nil
-	}
-	m.showSessions = true
-	var lines []string
-	lines = append(lines, "Sessions (most recent first):")
-	for _, s := range sessions {
-		lines = append(lines, fmt.Sprintf("  %s  %s  %s  %s  (%s in / %s out)",
-			s.ID, s.FormatTime(s.UpdatedAt), s.Model, s.Title,
-			kilo(s.PromptTokens), kilo(s.OutputTokens)))
-	}
-	lines = append(lines, "\nUse /resume <id> to resume a session")
-	m.blocks = []block{{kind: "meta", text: strings.Join(lines, "\n")}}
-	m.render()
-	return nil
+	return m.openSessionPicker()
 }
 
 func (m *model) applySession(session *Session) {
@@ -305,7 +254,6 @@ func (m *model) applySession(session *Session) {
 	m.title = session.Title
 	m.inputHistory = userPromptsFromMessages(session.Messages)
 	m.resetHistoryNavigation()
-	m.showSessions = false
 	m.blocks = []block{}
 }
 
@@ -330,7 +278,7 @@ func (m *model) searchMessages(query string) tea.Cmd {
 		m.add("warn", "Session store not available")
 		return nil
 	}
-	results, err := m.store.SearchMessages(query, 10)
+	results, err := m.store.SearchMessages(query, 20)
 	if err != nil {
 		m.add("warn", fmt.Sprintf("Search failed: %v", err))
 		return nil
@@ -339,22 +287,7 @@ func (m *model) searchMessages(query string) tea.Cmd {
 		m.add("meta", fmt.Sprintf("No results for: %s", query))
 		return nil
 	}
-	m.showSearch = true
-	var lines []string
-	lines = append(lines, fmt.Sprintf("Search results for: %s", query))
-	for _, r := range results {
-		snippet := r.Snippet
-		if snippet == "" {
-			snippet = r.Content
-			if len(snippet) > 100 {
-				snippet = snippet[:100] + "..."
-			}
-		}
-		lines = append(lines, fmt.Sprintf("  [%s] %s: %s", r.SessionID[:8], r.SessionTitle, snippet))
-	}
-	m.blocks = []block{{kind: "meta", text: strings.Join(lines, "\n")}}
-	m.render()
-	return nil
+	return m.openSearchPicker(query, results)
 }
 
 func (m *model) lastAssistantText() string {

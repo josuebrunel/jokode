@@ -97,6 +97,8 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 - **CLI workflows**: List sessions, resume or continue sessions, list models, and run prompts headlessly with `--run`/`run` and `--auto`
 - **Headless automation**: `jokod run` supports NDJSON event streams (`--json`), Plan/Build selection (`--mode`), turn limits (`--max-turns`), overall timeouts (`--timeout`), prompts from files or stdin, signal-aware cancellation that saves progress, and deterministic exit codes
 - **TUI**: Bubble Tea v2 with a transcript sidebar, collapsed thoughts (including inline `<thought>` blocks, expanded via `Ctrl+O` with `Thought: <duration>` headers), dynamic action status (`Waiting for model…`, `Thinking…`, `Preparing shell command…`, `Running shell…` with the active command and streamed output tail), run meta lines with duration and tok/s, token usage, and diff viewer
+- **Response formatting**: Assistant replies render a lightweight Markdown view with styled headings, bold/italic/emphasis, inline code, links, bullet/numbered/task lists, blockquotes, tables, horizontal rules, and syntax-highlighted fenced code blocks; `/copy` and drag selection keep the underlying response text
+- **Popup pickers**: `/models`, `/variant`, `/provider`, `/sessions`, `/resume`, and `/search` results open centered popups with search/filter, arrow-key selection, and Enter confirm; provider switching shows active/key state, session/search pickers resume the selected session, and Esc closes without wiping the transcript
 - **API key prompt**: Type, bracketed-paste, or `Ctrl+V` an API key, masked while entering
 - **Slim read tool**: Optional offset/limit (default 200 lines), numbered lines, remaining lines note
 - **Local code navigation**: Root-confined read-only `grep` (regex/literal, include/exclude globs, context lines, result caps), `glob` (`*`, `?`, `**`, sorted/capped), and `ls` (depth-limited tree) that skip `.git`, `vendor`, `node_modules`, and gitignored files
@@ -158,14 +160,14 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 | `/undo` | Restore the latest workspace checkpoint |
 | `/copy` | Copy the last assistant response to the clipboard |
 | `/init` | Initialize a new session |
-| `/provider [name]` | List or switch providers |
+| `/provider [name]` | Open the provider picker, or switch directly by name |
 | `/models [provider]` | Open model picker (optionally filtered by provider) |
 | `/variant [name]` | Open the variant picker, or set and save a variant directly |
 | `/exit` | Exit the application |
 | `/quit` | Exit the application |
-| `/sessions` | List saved sessions |
-| `/resume <id>` | Resume a session |
-| `/search <words>` | Search message history |
+| `/sessions` | Open the saved-session picker |
+| `/resume [id]` | Open the session picker, or resume directly by id |
+| `/search <words>` | Search message history and open a results picker |
 
 ### CLI commands
 
@@ -444,6 +446,8 @@ jokode/
 ├── ui_model.go          # UI model state, history, transcript blocks, rendering
 ├── ui_update.go         # Message/event loop and input handling
 ├── ui_commands.go       # Slash commands and session actions
+├── listpicker.go        # Searchable provider/session/search popups
+├── ui_markdown.go       # Assistant Markdown formatting and syntax highlighting
 ├── ui_approval.go       # Selectable permission decision prompt
 ├── ui_selection.go      # Transcript mouse selection and mode styling
 ├── ui_status.go         # Action-specific status line

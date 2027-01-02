@@ -53,11 +53,11 @@ var slashCommands = []commandInfo{
 	{name: "/copy", desc: "Copy last response"},
 	{name: "/init", desc: "Initialize a new session"},
 	{name: "/undo", desc: "Restore last workspace checkpoint"},
-	{name: "/provider", desc: "List or switch providers"},
+	{name: "/provider", desc: "Pick or switch providers"},
 	{name: "/models", desc: "Open model picker"},
 	{name: "/variant", desc: "Pick or set reasoning variant"},
-	{name: "/sessions", desc: "List saved sessions"},
-	{name: "/resume", desc: "Resume a session", takesArg: true},
+	{name: "/sessions", desc: "Pick a saved session"},
+	{name: "/resume", desc: "Resume a session (or pick one)", takesArg: true},
 	{name: "/search", desc: "Search message history", takesArg: true},
 	{name: "/exit", desc: "Exit the application"},
 	{name: "/quit", desc: "Exit the application"},
@@ -81,10 +81,9 @@ type model struct {
 	modelName     string             // display name of the active model
 	runOutput     int                // output tokens accumulated this run
 	runCost       float64            // estimated cost accumulated this run
-	showSessions  bool               // showing session list
-	showSearch    bool               // showing search results
 	picker        *modelPicker
 	variantPicker *variantPicker
+	listPicker    *listPicker
 	keyPrompt     *apiKeyPrompt
 	sel           textSelection
 	notice        string
@@ -521,6 +520,9 @@ func (m *model) render() {
 				Width(max(m.mainW()-3, 10)).
 				Render(muted.Render(header) + "\n" + muted.Render(b.text))
 			out = append(out, box)
+		case "assistant":
+			formatted := renderAssistantMarkdown(b.text, max(m.mainW()-4, 20))
+			out = append(out, lipgloss.NewStyle().PaddingLeft(2).Width(m.mainW()).Render(formatted))
 		case "warn":
 			out = append(out, warn.Render("  "+b.text))
 		default:
