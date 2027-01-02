@@ -3,6 +3,10 @@
 A slim, token-saving coding agent in Go with a Bubble Tea v2 TUI. Talks to any OpenAI-compatible `/chat/completions` endpoint.
 
 <p align="center">
+  <img src="docs/screenshot.png" alt="Jokod TUI screenshot" width="100%">
+</p>
+
+<p align="center">
   <a href="https://github.com/josuebrunel/jokode/actions/workflows/ci.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/josuebrunel/jokode/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI status">
   </a>
