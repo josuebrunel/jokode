@@ -100,6 +100,7 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 - **Helpful edit errors**: Shows line numbers for zero/multiple matches
 - **Output filter**: Strips ANSI, collapses repeats, caps at 8K (head+tail), special handling for `go test`
 - **Token accounting**: Input/cached/output tokens per turn and per session
+- **Retries and timeouts**: Bounded exponential backoff with jitter for 429, 5xx, transient network errors, and timeouts before any output is streamed; honors `Retry-After`; non-retryable 4xx errors fail fast with actionable messages; request/turn timeouts and retry count are configurable
 - **History pruning**: At 70% context, stubs old tool results then summarizes older turns
 - **Plan/Build modes**: Tab to switch; Build is red and autonomous by default, Plan is blue, refuses write/edit, and asks before bash commands
 - **Permission choices**: Tool approvals show selectable options (`Allow once`, `Always allow`, `Deny`) with arrow/Enter selection or `y`/`a`/`n` shortcuts; `Always allow` saves an exact tool/target rule
@@ -218,7 +219,10 @@ User settings and secrets live in `~/.jokod/config.json` with `0600` permissions
   ],
   "default_agents_md": "",
   "debug": false,
-  "log_file": ""
+  "log_file": "",
+  "request_timeout": "2m",
+  "turn_timeout": "10m",
+  "max_retries": 3
 }
 ```
 
@@ -275,10 +279,14 @@ JOKOD_BASE_URL=https://api.openai.com/v1 VARIANT=high jokod
 
 # One-off overrides (not saved to config.json)
 jokod --provider deepseek --model deepseek-v4-pro --variant high --base-url https://api.deepseek.com/v1
+
+# Provider retry/timeout tuning (fallbacks when config.json is unset)
+JOKOD_REQUEST_TIMEOUT=2m JOKOD_TURN_TIMEOUT=10m JOKOD_MAX_RETRIES=3 jokod run "fix tests"
 ```
 
 - API keys: `providers.<name>.api_key` first, then the provider's `api_key_env` variable; Google also falls back to `GOOGLE_API_KEY`.
 - Provider, model, variant and base URL come from `config.json` first. `PROVIDER`, `MODEL`, `VARIANT`/`EFFORT`, `JOKOD_BASE_URL`, and `OPENAI_BASE_URL` (for `openai`) are fallbacks only.
+- Retry and timeout settings come from `request_timeout`, `turn_timeout`, and `max_retries` in `config.json`, with `JOKOD_REQUEST_TIMEOUT`, `JOKOD_TURN_TIMEOUT`, and `JOKOD_MAX_RETRIES` as fallbacks; defaults are 2m per request, 10m per turn, and 3 retries.
 - `--provider`, `--model`, `--variant`, and `--base-url` override config for the current run and are never saved.
 - Use `/provider <name>` inside the TUI to switch providers; the choice is saved to `config.json`.
 - Use `/models` to open the model picker. Type to search by catalog display name, model ID, or provider; `Up`/`Down` navigate, `Enter` selects (updates provider, model and variant), `Ctrl+F` favorites/unfavorites, `Ctrl+V` opens the variant picker, and `Esc` closes. Favorites are pinned at the top and saved in `config.json`.

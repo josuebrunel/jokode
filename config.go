@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/josuebrunel/jokod/internal/permissions"
 )
@@ -75,16 +77,22 @@ type Config struct {
 	DefaultAgentsMD string                     `json:"default_agents_md"`
 	Debug           bool                       `json:"debug,omitempty"`
 	LogFile         string                     `json:"log_file,omitempty"`
+	RequestTimeout  string                     `json:"request_timeout,omitempty"`
+	TurnTimeout     string                     `json:"turn_timeout,omitempty"`
+	MaxRetries      *int                       `json:"max_retries,omitempty"`
 }
 
 type RuntimeConfig struct {
-	Provider Provider
-	BaseURL  string
-	APIKey   string
-	Model    string
-	Variant  string
-	Debug    bool
-	LogFile  string
+	Provider       Provider
+	BaseURL        string
+	APIKey         string
+	Model          string
+	Variant        string
+	Debug          bool
+	LogFile        string
+	RequestTimeout time.Duration
+	TurnTimeout    time.Duration
+	MaxRetries     int
 }
 
 type RuntimeOverrides struct {
@@ -1020,13 +1028,54 @@ func (s *SessionStore) ResolveConfigWithOverrides(overrides RuntimeOverrides) (*
 	if variant == "" {
 		variant = strings.TrimSpace(os.Getenv("EFFORT"))
 	}
+	requestTimeout := defaultRequestTimeout
+	if raw := firstNonEmpty(strings.TrimSpace(cfg.RequestTimeout), strings.TrimSpace(os.Getenv("JOKOD_REQUEST_TIMEOUT"))); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d < 0 {
+			return nil, fmt.Errorf("invalid request_timeout %q: use a Go duration such as 30s or 2m", raw)
+		}
+		requestTimeout = d
+	}
+	turnTimeout := defaultTurnTimeout
+	if raw := firstNonEmpty(strings.TrimSpace(cfg.TurnTimeout), strings.TrimSpace(os.Getenv("JOKOD_TURN_TIMEOUT"))); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d < 0 {
+			return nil, fmt.Errorf("invalid turn_timeout %q: use a Go duration such as 5m", raw)
+		}
+		turnTimeout = d
+	}
+	maxRetries := defaultMaxRetries
+	if cfg.MaxRetries != nil {
+		if *cfg.MaxRetries < 0 {
+			return nil, fmt.Errorf("invalid max_retries %d: must be zero or positive", *cfg.MaxRetries)
+		}
+		maxRetries = *cfg.MaxRetries
+	} else if raw := strings.TrimSpace(os.Getenv("JOKOD_MAX_RETRIES")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			return nil, fmt.Errorf("invalid JOKOD_MAX_RETRIES %q: must be zero or positive", raw)
+		}
+		maxRetries = n
+	}
 	return &RuntimeConfig{
-		Provider: *p,
-		BaseURL:  effectiveBaseURL(p, overrides.BaseURL),
-		APIKey:   key,
-		Model:    model,
-		Variant:  variant,
-		Debug:    cfg.Debug,
-		LogFile:  cfg.LogFile,
+		Provider:       *p,
+		BaseURL:        effectiveBaseURL(p, overrides.BaseURL),
+		APIKey:         key,
+		Model:          model,
+		Variant:        variant,
+		Debug:          cfg.Debug,
+		LogFile:        cfg.LogFile,
+		RequestTimeout: requestTimeout,
+		TurnTimeout:    turnTimeout,
+		MaxRetries:     maxRetries,
 	}, nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }

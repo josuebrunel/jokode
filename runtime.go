@@ -72,15 +72,18 @@ func prepareRuntime(store *SessionStore, overrides RuntimeOverrides) (*Agent, *o
 		systemPrompt += "\n\nProject notes (AGENTS.md):\n" + agentsMD
 	}
 	agent := &Agent{
-		provider:     cfg.Provider.Name,
-		baseURL:      cfg.BaseURL,
-		key:          cfg.APIKey,
-		model:        cfg.Model,
-		effort:       cfg.Variant,
-		root:         root,
-		contextLimit: limit,
-		history:      []Message{{Role: "system", Content: systemPrompt}},
-		store:        store,
+		provider:       cfg.Provider.Name,
+		baseURL:        cfg.BaseURL,
+		key:            cfg.APIKey,
+		model:          cfg.Model,
+		effort:         cfg.Variant,
+		root:           root,
+		contextLimit:   limit,
+		history:        []Message{{Role: "system", Content: systemPrompt}},
+		store:          store,
+		requestTimeout: cfg.RequestTimeout,
+		turnTimeout:    cfg.TurnTimeout,
+		maxRetries:     cfg.MaxRetries,
 	}
 	return agent, root, cfg, nil
 }

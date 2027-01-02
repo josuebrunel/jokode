@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +31,13 @@ const (
 	phaseThinking   = "thinking"
 	phaseResponding = "responding"
 	phaseTool       = "tool"
+)
+
+const (
+	defaultRequestTimeout = 2 * time.Minute
+	defaultTurnTimeout    = 10 * time.Minute
+	defaultMaxRetries     = 3
+	defaultRetryBase      = 500 * time.Millisecond
 )
 
 // Events the agent goroutine sends to the UI.
@@ -60,6 +69,10 @@ type Agent struct {
 	history             []Message
 	send                func(tea.Msg)
 	contextLimit        int // max tokens for context window
+	requestTimeout      time.Duration
+	turnTimeout         time.Duration
+	maxRetries          int
+	retryBase           time.Duration
 	planMode            bool
 	store               *SessionStore
 	trace               *trace.Logger
@@ -151,13 +164,171 @@ func (a *Agent) requestHistory() []Message {
 	return msgs
 }
 
-// stream does one model turn, forwarding text deltas as they arrive.
+type providerHTTPError struct {
+	statusCode    int
+	status        string
+	body          string
+	retryAfter    time.Duration
+	hasRetryAfter bool
+}
+
+func (e *providerHTTPError) Error() string {
+	msg := e.status
+	if body := strings.TrimSpace(e.body); body != "" {
+		msg += ": " + body
+	}
+	switch e.statusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		msg += " (check the API key and provider settings)"
+	case http.StatusNotFound:
+		msg += " (check the base URL and model)"
+	}
+	return msg
+}
+
+func (e *providerHTTPError) retryable() bool {
+	return e.statusCode == http.StatusTooManyRequests || e.statusCode >= 500
+}
+
+type providerAttemptError struct {
+	err           error
+	retryable     bool
+	retryAfter    time.Duration
+	hasRetryAfter bool
+}
+
+func (e *providerAttemptError) Error() string { return e.err.Error() }
+func (e *providerAttemptError) Unwrap() error { return e.err }
+
+func parseRetryAfter(value string, now time.Time) (time.Duration, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0, false
+	}
+	if seconds, err := strconv.Atoi(value); err == nil {
+		if seconds < 0 {
+			seconds = 0
+		}
+		return time.Duration(seconds) * time.Second, true
+	}
+	if t, err := http.ParseTime(value); err == nil {
+		d := t.Sub(now)
+		if d < 0 {
+			d = 0
+		}
+		return d, true
+	}
+	return 0, false
+}
+
+func retryableAttempt(err error) (retryable bool, retryAfter time.Duration, hasRetryAfter bool) {
+	var attemptErr *providerAttemptError
+	if errors.As(err, &attemptErr) {
+		return attemptErr.retryable, attemptErr.retryAfter, attemptErr.hasRetryAfter
+	}
+	return false, 0, false
+}
+
+func (a *Agent) retryDelay(attempt int, retryAfter time.Duration, hasRetryAfter bool) time.Duration {
+	if hasRetryAfter {
+		return retryAfter
+	}
+	base := a.retryBase
+	if base <= 0 {
+		base = defaultRetryBase
+	}
+	exp := attempt - 1
+	if exp < 0 {
+		exp = 0
+	}
+	if exp > 10 {
+		exp = 10
+	}
+	d := base * time.Duration(1<<uint(exp))
+	if d <= 0 {
+		return 0
+	}
+	// Add up to 50% jitter so concurrent clients do not retry in lockstep.
+	return d + time.Duration(rand.Int64N(int64(d/2)+1))
+}
+
+// stream does one model turn, retrying transient provider failures before any
+// partial output has been streamed to the UI. Once deltas have been emitted it
+// returns the error instead of replaying partial content.
 func (a *Agent) stream(ctx context.Context) (Message, error) {
-	msg := Message{Role: "assistant"}
 	if a.send != nil {
 		a.send(phaseMsg{phase: phaseWaiting})
 	}
+	if a.turnTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, a.turnTimeout)
+		defer cancel()
+	}
+	attempts := a.maxRetries + 1
+	if attempts < 1 {
+		attempts = 1
+	}
+	for attempt := 1; attempt <= attempts; attempt++ {
+		msg, emitted, err := a.streamAttempt(ctx, attempt)
+		if err == nil {
+			return msg, nil
+		}
+		if ctx.Err() != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) && a.turnTimeout > 0 {
+				return msg, fmt.Errorf("provider %s (%s) turn timed out after %s: %w", a.provider, a.model, a.turnTimeout, err)
+			}
+			return msg, fmt.Errorf("provider %s (%s) request cancelled: %w", a.provider, a.model, err)
+		}
+		retryable, retryAfter, hasRetryAfter := retryableAttempt(err)
+		if emitted || !retryable || attempt == attempts {
+			return msg, fmt.Errorf("provider %s (%s) request failed after %d attempt(s): %w", a.provider, a.model, attempt, err)
+		}
+		delay := a.retryDelay(attempt, retryAfter, hasRetryAfter)
+		a.trace.Log("request.retry", map[string]any{
+			"provider": a.provider, "model": a.model,
+			"attempt": attempt, "max_attempts": attempts,
+			"delay_ms": delay.Milliseconds(), "error": err.Error(),
+		})
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return msg, fmt.Errorf("provider %s (%s) request cancelled: %w", a.provider, a.model, ctx.Err())
+			case <-timer.C:
+			}
+		}
+	}
+	return Message{Role: "assistant"}, errors.New("provider request failed")
+}
+
+func (a *Agent) streamAttempt(ctx context.Context, attempt int) (Message, bool, error) {
+	msg := Message{Role: "assistant"}
 	started := time.Now()
+	attemptCtx := ctx
+	var cancel context.CancelFunc
+	if a.requestTimeout > 0 {
+		attemptCtx, cancel = context.WithTimeout(ctx, a.requestTimeout)
+		defer cancel()
+	}
+	logError := func(err error, fields map[string]any) {
+		entry := map[string]any{
+			"provider": a.provider, "model": a.model, "attempt": attempt,
+			"duration_ms": time.Since(started).Milliseconds(), "error": err.Error(),
+		}
+		for k, v := range fields {
+			entry[k] = v
+		}
+		a.trace.Log("request.error", entry)
+	}
+	fail := func(err error, emitted bool, retryable bool, fields map[string]any) (Message, bool, error) {
+		if a.requestTimeout > 0 && ctx.Err() == nil && errors.Is(attemptCtx.Err(), context.DeadlineExceeded) {
+			err = fmt.Errorf("provider request timed out after %s", a.requestTimeout)
+			retryable = true
+		}
+		logError(err, fields)
+		return msg, emitted, &providerAttemptError{err: err, retryable: retryable}
+	}
 	payload := map[string]any{
 		"model": a.model, "messages": a.requestHistory(), "tools": tools, "stream": true,
 		"stream_options": map[string]bool{"include_usage": true},
@@ -167,28 +338,16 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return msg, err
+		return fail(err, false, false, nil)
 	}
 	a.trace.Log("request.start", map[string]any{
 		"provider": a.provider, "model": a.model, "url": a.baseURL + "/chat/completions",
-		"messages": len(a.history), "tools": len(tools), "effort": a.effort,
-		"payload": string(body),
+		"attempt": attempt, "messages": len(a.history), "tools": len(tools),
+		"effort": a.effort, "payload": string(body),
 	})
-	fail := func(err error, fields map[string]any) (Message, error) {
-		entry := map[string]any{
-			"provider": a.provider, "model": a.model,
-			"duration_ms": time.Since(started).Milliseconds(),
-			"error":       err.Error(),
-		}
-		for k, v := range fields {
-			entry[k] = v
-		}
-		a.trace.Log("request.error", entry)
-		return msg, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.baseURL+"/chat/completions", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, a.baseURL+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
-		return fail(err, nil)
+		return fail(err, false, false, nil)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if a.key != "" {
@@ -196,15 +355,25 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return fail(err, nil)
+		networkRetryable := ctx.Err() == nil
+		return fail(err, false, networkRetryable, nil)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 2000))
-		err := fmt.Errorf("%s: %s", res.Status, b)
-		return fail(err, map[string]any{"status_code": res.StatusCode, "response": string(b)})
+		retryAfter, hasRetryAfter := parseRetryAfter(res.Header.Get("Retry-After"), time.Now())
+		statusErr := &providerHTTPError{
+			statusCode: res.StatusCode, status: res.Status, body: string(b),
+			retryAfter: retryAfter, hasRetryAfter: hasRetryAfter,
+		}
+		logError(statusErr, map[string]any{"status_code": res.StatusCode, "response": string(b)})
+		return msg, false, &providerAttemptError{
+			err: statusErr, retryable: statusErr.retryable(),
+			retryAfter: retryAfter, hasRetryAfter: hasRetryAfter,
+		}
 	}
 
+	emitted := false
 	finished := false
 	finishReason := ""
 	var usage usageMsg
@@ -265,10 +434,10 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 			} `json:"choices"`
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			return fail(fmt.Errorf("bad chunk: %w", err), map[string]any{"chunk": data})
+			return fail(fmt.Errorf("bad chunk: %w", err), emitted, false, map[string]any{"chunk": data})
 		}
 		if chunk.Error != nil {
-			return fail(errors.New(chunk.Error.Message), nil)
+			return fail(errors.New(chunk.Error.Message), emitted, false, nil)
 		}
 		if u := chunk.Usage; u != nil {
 			outputTokens := u.Completion
@@ -295,6 +464,7 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 			finishReason = c.FinishReason
 		}
 		if c.Delta.Reasoning != "" {
+			emitted = true
 			if msg.Reasoning == "" {
 				a.send(thoughtMsg{})
 			}
@@ -302,13 +472,15 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 			a.send(thoughtDeltaMsg(c.Delta.Reasoning))
 		}
 		if c.Delta.Content != "" {
+			emitted = true
 			msg.Content += c.Delta.Content
 			emitSegments(parser.Feed(c.Delta.Content))
 		}
 		// Tool calls arrive in fragments, keyed by index.
 		for _, t := range c.Delta.ToolCalls {
+			emitted = true
 			if t.Index < 0 || t.Index > 63 {
-				return fail(fmt.Errorf("bad tool call index %d", t.Index), nil)
+				return fail(fmt.Errorf("bad tool call index %d", t.Index), emitted, false, nil)
 			}
 			for len(msg.ToolCalls) <= t.Index {
 				msg.ToolCalls = append(msg.ToolCalls, ToolCall{Type: "function"})
@@ -323,10 +495,10 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 	}
 	emitSegments(parser.Flush())
 	if err := sc.Err(); err != nil {
-		return fail(err, nil)
+		return fail(err, emitted, ctx.Err() == nil, nil)
 	}
 	if !finished {
-		return fail(errors.New("stream ended early"), nil)
+		return fail(errors.New("stream ended early"), emitted, ctx.Err() == nil, nil)
 	}
 	if hasUsage {
 		a.sessionPromptTokens += usage.prompt
@@ -338,14 +510,14 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 		a.send(usage)
 	}
 	a.trace.Log("request.end", map[string]any{
-		"provider": a.provider, "model": a.model,
+		"provider": a.provider, "model": a.model, "attempt": attempt,
 		"duration_ms": time.Since(started).Milliseconds(),
 		"status_code": res.StatusCode, "finish_reason": finishReason,
 		"prompt_tokens": usage.prompt, "cached_tokens": usage.cached, "output_tokens": usage.output,
 		"tool_calls": len(msg.ToolCalls), "response_chars": len(msg.Content),
 		"reasoning_chars": len(msg.Reasoning),
 	})
-	return msg, nil
+	return msg, emitted, nil
 }
 
 func toolPermissionTarget(name string, args toolArgs) string {
