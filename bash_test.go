@@ -155,7 +155,7 @@ func TestBashTimeoutAndCancellation(t *testing.T) {
 	}
 
 	// The timeout error carries exit code 124 for traces.
-	_, err := agent.runBashForeground(context.Background(), "sleep 5", 0)
+	_, err := agent.runBashForeground(context.Background(), "sleep 5", 0, nil)
 	var timeoutErr *bashTimeoutError
 	if !errors.As(err, &timeoutErr) || timeoutErr.ExitCode() != 124 {
 		t.Errorf("timeout error = %v", err)
@@ -169,7 +169,7 @@ func TestBashTimeoutAndCancellation(t *testing.T) {
 		cancel()
 	}()
 	start = time.Now()
-	out, err = agent.runBashForeground(ctx, "sleep 5; echo finished", 0)
+	out, err = agent.runBashForeground(ctx, "sleep 5; echo finished", 0, nil)
 	var cancelledErr *bashCancelledError
 	if !errors.As(err, &cancelledErr) || cancelledErr.ExitCode() != 130 {
 		t.Errorf("cancel error = %v", err)

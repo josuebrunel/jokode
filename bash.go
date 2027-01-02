@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/josuebrunel/jokod/internal/output"
 )
 
@@ -187,18 +188,16 @@ func processExitCode(err error) int {
 	return 1
 }
 
-func (a *Agent) bashLineSender() func(string) {
-	if a == nil || a.send == nil {
+func bashLineSender(send func(tea.Msg)) func(string) {
+	if send == nil {
 		return nil
 	}
 	return func(line string) {
-		if a.send != nil {
-			a.send(toolOutputMsg{name: "bash", line: line})
-		}
+		send(toolOutputMsg{name: "bash", line: line})
 	}
 }
 
-func (a *Agent) runBash(ctx context.Context, args toolArgs) (string, error) {
+func (a *Agent) runBash(ctx context.Context, args toolArgs, send func(tea.Msg)) (string, error) {
 	action := strings.ToLower(strings.TrimSpace(args.Action))
 	if action == "" {
 		action = "run"
@@ -208,7 +207,7 @@ func (a *Agent) runBash(ctx context.Context, args toolArgs) (string, error) {
 		if strings.TrimSpace(args.Command) == "" {
 			return "", fmt.Errorf("command is required")
 		}
-		return a.runBashForeground(ctx, args.Command, args.TimeoutSeconds)
+		return a.runBashForeground(ctx, args.Command, args.TimeoutSeconds, send)
 	case "start":
 		return a.startBashJob(args.Command, args.TimeoutSeconds)
 	case "poll":
@@ -222,7 +221,7 @@ func (a *Agent) runBash(ctx context.Context, args toolArgs) (string, error) {
 	}
 }
 
-func (a *Agent) runBashForeground(ctx context.Context, command string, timeoutSeconds int) (string, error) {
+func (a *Agent) runBashForeground(ctx context.Context, command string, timeoutSeconds int, send func(tea.Msg)) (string, error) {
 	timeout, err := a.effectiveBashTimeout(timeoutSeconds)
 	if err != nil {
 		return "", err
@@ -230,7 +229,7 @@ func (a *Agent) runBashForeground(ctx context.Context, command string, timeoutSe
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	capture := newBashOutput(a.bashLineSender())
+	capture := newBashOutput(bashLineSender(send))
 	cmd := exec.CommandContext(runCtx, "bash", "-c", command)
 	cmd.Dir = a.root.Name()
 	configureProcessGroup(cmd)

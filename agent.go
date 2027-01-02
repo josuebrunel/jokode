@@ -38,6 +38,7 @@ const (
 	defaultTurnTimeout    = 10 * time.Minute
 	defaultMaxRetries     = 3
 	defaultRetryBase      = 500 * time.Millisecond
+	maxParallelTools      = 4
 )
 
 // Events the agent goroutine sends to the UI.
@@ -97,11 +98,14 @@ type Agent struct {
 	bashJobsMu          sync.Mutex
 	bashJobs            map[string]*bashJob
 	bashNextJob         int
-	steerMu             sync.Mutex
-	steerQueue          []Message
-	sessionID           string
-	title               string
-	createdAt           int64
+	approvalMu          sync.Mutex
+	// toolRunner overrides local tool execution in tests.
+	toolRunner func(ctx context.Context, name string, args toolArgs) (string, error)
+	steerMu    sync.Mutex
+	steerQueue []Message
+	sessionID  string
+	title      string
+	createdAt  int64
 
 	// Token accounting
 	sessionPromptTokens     int
@@ -685,6 +689,119 @@ func toolExitCode(err error) int {
 }
 
 func (a *Agent) call(ctx context.Context, tc ToolCall) string {
+	return a.callWith(ctx, tc, a.send)
+}
+
+// sendTool forwards an event to the UI when a sender is configured.
+func sendTool(send func(tea.Msg), msg tea.Msg) {
+	if send != nil {
+		send(msg)
+	}
+}
+
+// askApproval serializes interactive approval prompts and waits for a decision
+// or cancellation.
+func (a *Agent) askApproval(ctx context.Context, send func(tea.Msg), msg approvalMsg) (approved, cancelled bool) {
+	if send == nil {
+		return false, false
+	}
+	msg.reply = make(chan bool, 1)
+	a.approvalMu.Lock()
+	defer a.approvalMu.Unlock()
+	if ctx.Err() != nil {
+		return false, true
+	}
+	send(msg)
+	select {
+	case ok := <-msg.reply:
+		return ok, false
+	case <-ctx.Done():
+		return false, true
+	}
+}
+
+// parallelToolCall reports whether a call is read-only and idempotent enough
+// to run alongside other read-only calls in the same model response.
+func parallelToolCall(tc ToolCall) bool {
+	switch tc.Function.Name {
+	case "read", "grep", "glob", "ls", "search", "fetch":
+		return true
+	}
+	return false
+}
+
+// callBatch executes the tool calls from one model response. Consecutive
+// read-only calls run concurrently with a bounded worker pool; calls that can
+// modify state run one at a time as barriers. Results keep call order, and
+// buffered UI messages for parallel calls are replayed in call order so the
+// transcript stays deterministic.
+func (a *Agent) callBatch(ctx context.Context, calls []ToolCall) []string {
+	results := make([]string, len(calls))
+	for i := 0; i < len(calls); {
+		if !parallelToolCall(calls[i]) {
+			results[i] = a.call(ctx, calls[i])
+			i++
+			continue
+		}
+		end := i + 1
+		for end < len(calls) && parallelToolCall(calls[end]) {
+			end++
+		}
+		if end-i == 1 {
+			results[i] = a.call(ctx, calls[i])
+		} else {
+			a.callParallel(ctx, calls[i:end], results[i:end])
+		}
+		i = end
+	}
+	return results
+}
+
+// callParallel runs a read-only batch with at most maxParallelTools calls in
+// flight and replays each call's UI events in original order.
+func (a *Agent) callParallel(ctx context.Context, calls []ToolCall, results []string) {
+	buffers := make([][]tea.Msg, len(calls))
+	sem := make(chan struct{}, maxParallelTools)
+	var wg sync.WaitGroup
+	for i, tc := range calls {
+		if ctx.Err() != nil {
+			a.trace.Log("tool.cancelled", map[string]any{"name": tc.Function.Name})
+			results[i] = "cancelled by user"
+			continue
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			a.trace.Log("tool.cancelled", map[string]any{"name": tc.Function.Name})
+			results[i] = "cancelled by user"
+			continue
+		}
+		if ctx.Err() != nil {
+			<-sem
+			a.trace.Log("tool.cancelled", map[string]any{"name": tc.Function.Name})
+			results[i] = "cancelled by user"
+			continue
+		}
+		wg.Add(1)
+		idx, call := i, tc
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			send := func(msg tea.Msg) {
+				buffers[idx] = append(buffers[idx], msg)
+			}
+			results[idx] = a.callWith(ctx, call, send)
+		}()
+	}
+	wg.Wait()
+	for i := range calls {
+		for _, msg := range buffers[i] {
+			sendTool(a.send, msg)
+		}
+	}
+}
+
+func (a *Agent) callWith(ctx context.Context, tc ToolCall, send func(tea.Msg)) string {
 	if ctx.Err() != nil {
 		a.trace.Log("tool.cancelled", map[string]any{"name": tc.Function.Name})
 		return "cancelled by user"
@@ -696,7 +813,7 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 		return "invalid arguments: " + err.Error()
 	}
 	summary := toolSummary(name, args)
-	a.send(toolMsg(summary))
+	sendTool(send, toolMsg(summary))
 	target := toolPermissionTarget(name, args)
 
 	if a.planMode && (name == "write" || name == "edit" || name == "apply_patch") {
@@ -761,15 +878,14 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 			}
 			detail = summary + "\n" + warning
 		}
-		reply := make(chan bool, 1)
-		a.send(approvalMsg{prompt: detail, reply: reply, diffInfo: diffInfo, tool: name, target: target})
-		select {
-		case ok := <-reply:
-			if !ok {
-				return "the user denied this call"
-			}
-		case <-ctx.Done():
+		approved, cancelled := a.askApproval(ctx, send, approvalMsg{
+			prompt: detail, diffInfo: diffInfo, tool: name, target: target,
+		})
+		if cancelled {
 			return "cancelled by user"
+		}
+		if !approved {
+			return "the user denied this call"
 		}
 	}
 
@@ -777,14 +893,17 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 	if name == "bash" {
 		detail = args.Command
 	}
-	a.send(toolStartMsg{name: name, detail: detail})
+	sendTool(send, toolStartMsg{name: name, detail: detail})
 	toolStarted := time.Now()
 	a.trace.Log("tool.start", map[string]any{"name": name, "target": target})
 	var out string
 	var err error
-	if name == "bash" {
-		out, err = a.runBash(ctx, args)
-	} else {
+	switch {
+	case a.toolRunner != nil:
+		out, err = a.toolRunner(ctx, name, args)
+	case name == "bash":
+		out, err = a.runBash(ctx, args, send)
+	default:
 		out, err = runTool(ctx, a.root, name, args, a.planMode)
 	}
 	toolEntry := map[string]any{
@@ -801,9 +920,7 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 		toolEntry["status"] = "ok"
 	}
 	a.trace.Log("tool.end", toolEntry)
-	if a.send != nil {
-		a.send(toolEndMsg{name: name, target: target, err: err, outputChars: len(out)})
-	}
+	sendTool(send, toolEndMsg{name: name, target: target, err: err, outputChars: len(out)})
 	return truncate(out)
 }
 
@@ -870,8 +987,9 @@ func (a *Agent) Run(ctx context.Context, prompt string, planMode bool) {
 			a.send(doneMsg{})
 			return
 		}
-		for _, tc := range msg.ToolCalls {
-			a.history = append(a.history, Message{Role: "tool", ToolCallID: tc.ID, Content: a.call(ctx, tc)})
+		results := a.callBatch(ctx, msg.ToolCalls)
+		for i, tc := range msg.ToolCalls {
+			a.history = append(a.history, Message{Role: "tool", ToolCallID: tc.ID, Content: results[i]})
 		}
 		// Prune history if we're at 70% of context limit
 		a.pruneHistory()

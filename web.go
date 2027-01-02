@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/html"
@@ -39,9 +40,15 @@ var (
 		},
 	}
 	privateIPRegex = regexp.MustCompile(`^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|127\.|169\.254\.|::1$|fe80::)`)
+	webMu          sync.Mutex
 	allowedHosts   = make(map[string]bool)
-	hostApproval   = make(map[string]chan bool)
+	hostApproval   = make(map[string]*hostApprovalEntry)
 )
+
+type hostApprovalEntry struct {
+	done     chan struct{}
+	approved bool
+}
 
 type WebSearchResult struct {
 	Title   string `json:"title"`
@@ -82,34 +89,37 @@ func isPrivateAddress(host string) bool {
 }
 
 func requestHostApproval(host string) (bool, error) {
+	webMu.Lock()
 	if allowedHosts[host] {
+		webMu.Unlock()
 		return true, nil
 	}
-
-	// Check if there's already a pending request for this host
-	if ch, ok := hostApproval[host]; ok {
-		return <-ch, nil
+	// Check if there's already a pending request for this host.
+	if entry, ok := hostApproval[host]; ok {
+		webMu.Unlock()
+		<-entry.done
+		webMu.Lock()
+		approved := entry.approved
+		webMu.Unlock()
+		return approved, nil
 	}
+	entry := &hostApprovalEntry{done: make(chan struct{})}
+	hostApproval[host] = entry
+	webMu.Unlock()
 
-	ch := make(chan bool, 1)
-	hostApproval[host] = ch
+	// Send approval request to UI. This will be handled by the agent's send
+	// function; for now auto-approve after a short delay.
+	time.Sleep(100 * time.Millisecond)
 
-	// Send approval request to UI
-	// This will be handled by the agent's send function
-	// For now, we'll auto-approve in non-interactive mode
-	// In real usage, the UI would prompt the user
-	go func() {
-		// In a real implementation, this would wait for user input
-		// For now, auto-approve after a short delay for testing
-		time.Sleep(100 * time.Millisecond)
-		ch <- true
-	}()
-
-	approved := <-ch
+	approved := true
+	webMu.Lock()
+	entry.approved = approved
 	delete(hostApproval, host)
 	if approved {
 		allowedHosts[host] = true
 	}
+	close(entry.done)
+	webMu.Unlock()
 	return approved, nil
 }
 

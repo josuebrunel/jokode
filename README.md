@@ -102,6 +102,7 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 - **Helpful edit errors**: Shows line numbers for zero/multiple matches
 - **Atomic multi-file patch tool**: `apply_patch` applies multi-hunk edits across files after validating every hunk, rolls back on write failure, refuses in Plan mode, and shows a combined diff preview when approval is required
 - **Output filter**: Strips ANSI, collapses repeats, caps at 8K (head+tail), special handling for `go test`
+- **Parallel tool calls**: Consecutive read-only/idempotent calls (`read`, `grep`, `glob`, `ls`, `search`, `fetch`) from one model response run concurrently with a bounded pool of 4; state-changing calls stay ordered barriers, tool results and transcript events keep call order, interactive approvals are serialized, and cancellation stops in-flight calls
 - **Bash tool**: Configurable timeout (`bash_timeout`/`JOKOD_BASH_TIMEOUT`/`--bash-timeout`/per-call `timeout_seconds`), live tail streaming to the TUI status line and headless stderr (or NDJSON `tool_output` events), 64 KB capped capture, background jobs (`start`/`poll`/`kill`/`list`), process-group cancellation, and clear exit codes (124 on timeout, 130 on cancellation)
 - **Token accounting**: Input/cached/output tokens per turn and per session, plus context percent/window
 - **Model limits & cost estimates**: Context/output limits and pricing come from the active catalog model; per-turn and session costs include input, output, cache-read, and cache-write rates
@@ -377,7 +378,7 @@ agent rules, and reusable pure logic lives under `internal/`:
 jokode/
 ├── main.go              # CLI entry point
 ├── llm.go               # LLM message and tool-call types
-├── agent.go             # Agent loop, streaming, steering, pruning, permissions
+├── agent.go             # Agent loop, streaming, parallel tool batches, steering, pruning, permissions
 ├── tools.go             # Tool schemas and execution (files, bash)
 ├── runtime.go           # Runtime setup, TUI/headless runners, session save
 ├── cli.go               # Arguments, help, sessions/models/sync/permissions output
