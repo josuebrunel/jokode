@@ -117,6 +117,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.render()
 		m.view.GotoBottom()
 		return m, nil
+	case warnMsg:
+		m.add("warn", string(msg))
+		return m, nil
 	case doneMsg:
 		m.finalizeThought()
 		m.cancel()

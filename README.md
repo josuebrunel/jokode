@@ -115,7 +115,7 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 - **Prompt history**: Up/Down in the prompt cycles through user messages from the current or resumed session and restores your draft
 - **Growing prompt**: The prompt expands with wrapped or multiline input up to the available terminal height so the whole draft stays visible
 - **In-process messages**: Submit a new prompt while the model is thinking or a tool is running; it queues in the transcript and is injected into the conversation at the next safe point
-- **Sessions & search**: SQLite at `~/.jokod/jokod.db` with FTS5 full-text search; sessions are saved only after at least one user/assistant exchange
+- **Sessions & search**: SQLite at `~/.jokod/jokod.db` with FTS5 full-text search; sessions are saved incrementally after each completed turn and only after at least one user/assistant exchange
 - **Web tools**: Search (DuckDuckGo) and fetch (HTML to Markdown, passage selection, caching, host approval)
 - **Diff rendering**: Side-by-side at 120+ columns, unified below, syntax highlighting via chroma
 - **MCP support**: Model Context Protocol via the official Go SDK (off by default)

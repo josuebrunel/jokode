@@ -40,6 +40,7 @@ func applySessionToAgent(agent *Agent, session *Session) {
 	agent.history = session.Messages
 	agent.sessionID = session.ID
 	agent.title = session.Title
+	agent.createdAt = session.CreatedAt
 	agent.sessionPromptTokens = session.PromptTokens
 	agent.sessionCachedTokens = session.CachedTokens
 	agent.sessionOutputTokens = session.OutputTokens
@@ -90,20 +91,25 @@ func sessionHasExchange(history []Message) bool {
 	return hasUser && hasAssistant
 }
 
-func saveAgentSession(store *SessionStore, agent *Agent, createdAt int64) error {
+func saveAgentSession(store *SessionStore, agent *Agent) error {
 	if !sessionHasExchange(agent.history) {
 		return nil
 	}
-	return store.SaveSession(&Session{
+	session := &Session{
 		ID:           agent.sessionID,
 		Title:        agent.title,
 		Model:        agent.model,
-		CreatedAt:    createdAt,
+		CreatedAt:    agent.createdAt,
 		Messages:     agent.history,
 		PromptTokens: agent.sessionPromptTokens,
 		CachedTokens: agent.sessionCachedTokens,
 		OutputTokens: agent.sessionOutputTokens,
-	})
+	}
+	if err := store.SaveSession(session); err != nil {
+		return err
+	}
+	agent.createdAt = session.CreatedAt
+	return nil
 }
 
 func runTUI(opts cliOptions) error {
@@ -135,11 +141,7 @@ func runTUI(opts cliOptions) error {
 	agent.send = p.Send
 	_, err = p.Run()
 
-	createdAt := int64(0)
-	if resumed != nil {
-		createdAt = resumed.CreatedAt
-	}
-	if saveErr := saveAgentSession(store, agent, createdAt); saveErr != nil && err == nil {
+	if saveErr := saveAgentSession(store, agent); saveErr != nil && err == nil {
 		err = saveErr
 	}
 	return err
@@ -164,10 +166,8 @@ func runHeadless(opts cliOptions, stdout, stderr io.Writer, stdin io.Reader) err
 	defer root.Close()
 
 	agent.sessionID = newAgentSessionID()
-	createdAt := int64(0)
 	if resumed != nil {
 		applySessionToAgent(agent, resumed)
-		createdAt = resumed.CreatedAt
 	}
 	if agent.title == "" {
 		agent.title = clean(opts.runMessage)
@@ -189,6 +189,8 @@ func runHeadless(opts cliOptions, stdout, stderr io.Writer, stdin io.Reader) err
 				return
 			}
 			m.reply <- promptHeadlessApproval(&m, reader, stderr, store)
+		case warnMsg:
+			fmt.Fprintf(stderr, "\n[warn] %s\n", string(m))
 		case doneMsg:
 			if m.err != nil {
 				runErr = m.err
@@ -198,7 +200,7 @@ func runHeadless(opts cliOptions, stdout, stderr io.Writer, stdin io.Reader) err
 
 	agent.Run(context.Background(), opts.runMessage, false)
 	fmt.Fprintln(stdout)
-	saveErr := saveAgentSession(store, agent, createdAt)
+	saveErr := saveAgentSession(store, agent)
 	if runErr != nil {
 		return runErr
 	}

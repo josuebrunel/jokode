@@ -58,6 +58,9 @@ func (m *model) submit() tea.Cmd {
 
 	if len(m.blocks) == 0 {
 		m.title = clean(prompt)
+		if m.agent != nil {
+			m.agent.title = m.title
+		}
 	}
 
 	// Add mode note to user message
@@ -86,6 +89,9 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 		m.usage = usageMsg{}
 		m.sessionUsage = usageMsg{}
 		m.title = "New session"
+		if m.agent != nil {
+			m.agent.title = m.title
+		}
 		m.inputHistory = nil
 		m.resetHistoryNavigation()
 		m.add("meta", "History cleared")
@@ -159,6 +165,9 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 		m.usage = usageMsg{}
 		m.sessionUsage = usageMsg{}
 		m.title = "New session"
+		if m.agent != nil {
+			m.agent.title = m.title
+		}
 		m.inputHistory = nil
 		m.resetHistoryNavigation()
 		m.add("meta", "Session initialized")

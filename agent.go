@@ -47,6 +47,7 @@ type (
 	thoughtMsg      struct{}
 	steerAppliedMsg struct{ count int }
 	usageMsg        struct{ total, prompt, cached, output int }
+	warnMsg         string
 )
 
 type Agent struct {
@@ -64,6 +65,7 @@ type Agent struct {
 	steerQueue          []Message
 	sessionID           string
 	title               string
+	createdAt           int64
 
 	// Token accounting
 	sessionPromptTokens int
@@ -104,6 +106,18 @@ func (a *Agent) resetSessionUsage() {
 	a.sessionPromptTokens = 0
 	a.sessionCachedTokens = 0
 	a.sessionOutputTokens = 0
+}
+
+// saveProgress persists the session after a completed turn so an interrupt or
+// crash does not lose prior work. Save failures are surfaced as warnings and
+// never stop the run.
+func (a *Agent) saveProgress() {
+	if a.store == nil || a.sessionID == "" {
+		return
+	}
+	if err := saveAgentSession(a.store, a); err != nil && a.send != nil {
+		a.send(warnMsg("Failed to save session progress: " + err.Error()))
+	}
 }
 
 // requestHistory returns a copy of the conversation for the provider with
@@ -439,6 +453,7 @@ func (a *Agent) Run(ctx context.Context, prompt string, planMode bool) {
 		}
 		a.history = append(a.history, msg)
 		if len(msg.ToolCalls) == 0 {
+			a.saveProgress()
 			if a.hasSteering() {
 				continue
 			}
@@ -450,6 +465,7 @@ func (a *Agent) Run(ctx context.Context, prompt string, planMode bool) {
 		}
 		// Prune history if we're at 70% of context limit
 		a.pruneHistory()
+		a.saveProgress()
 	}
 	a.send(doneMsg{errors.New("stopped after 25 turns")})
 }

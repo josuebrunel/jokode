@@ -195,7 +195,7 @@ func TestSaveAgentSessionRequiresExchange(t *testing.T) {
 			title:     tc.name,
 			model:     "test-model",
 		}
-		if err := saveAgentSession(store, agent, 0); err != nil {
+		if err := saveAgentSession(store, agent); err != nil {
 			t.Fatalf("%s: saveAgentSession: %v", tc.name, err)
 		}
 		if _, err := store.LoadSession(agent.sessionID); tc.wantSaved && err != nil {
