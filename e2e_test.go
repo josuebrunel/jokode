@@ -708,7 +708,12 @@ func TestE2ECompactionLogsAndKeepsFinalAnswer(t *testing.T) {
 	fp := newFakeProvider(t,
 		sseHandler(
 			toolCallChunk(0, "call_1", "bash", `{"command":"printf compacted"}`),
-			finishChunk("tool_calls", 10, 0, 5, 15),
+			finishChunk("tool_calls", 120, 0, 5, 125),
+			"[DONE]",
+		),
+		sseHandler(
+			contentChunk("earlier conversation summary"),
+			finishChunk("stop", 10, 0, 5, 15),
 			"[DONE]",
 		),
 		sseHandler(
@@ -739,22 +744,30 @@ func TestE2ECompactionLogsAndKeepsFinalAnswer(t *testing.T) {
 		maxRetries:   0,
 		send:         func(tea.Msg) {},
 	}
+	var events []tea.Msg
+	agent.send = func(msg tea.Msg) { events = append(events, msg) }
 	agent.Run(context.Background(), "continue", false)
 
 	entries := traceEntries(t, logBuf.String())
-	if findTraceEvent(entries, "compaction.stub") == nil {
-		t.Errorf("missing compaction.stub in trace:\n%s", logBuf.String())
-	}
 	if findTraceEvent(entries, "compaction.summarize") == nil {
 		t.Errorf("missing compaction.summarize in trace:\n%s", logBuf.String())
 	}
-	foundSummary, foundFinal := false, false
+	summarize := findTraceEvent(entries, "compaction.summarize")
+	if summarize["source"] != "model" {
+		t.Errorf("compaction source = %v, want model", summarize["source"])
+	}
+	foundSummary, foundFinal, foundCompactionMsg := false, false, false
 	for _, msg := range agent.history {
-		if msg.Role == "user" && strings.Contains(msg.Content, "[Summary of earlier conversation:") {
+		if msg.Role == "user" && strings.Contains(msg.Content, "[Summary of earlier conversation:") && strings.Contains(msg.Content, "earlier conversation summary") {
 			foundSummary = true
 		}
 		if msg.Role == "assistant" && msg.Content == "done after compact" {
 			foundFinal = true
+		}
+	}
+	for _, msg := range events {
+		if m, ok := msg.(compactionMsg); ok && m.result.Compacted {
+			foundCompactionMsg = true
 		}
 	}
 	if !foundSummary {
@@ -762,6 +775,9 @@ func TestE2ECompactionLogsAndKeepsFinalAnswer(t *testing.T) {
 	}
 	if !foundFinal {
 		t.Errorf("history missing final assistant answer: %+v", agent.history)
+	}
+	if !foundCompactionMsg {
+		t.Error("missing auto-compaction notification event")
 	}
 }
 

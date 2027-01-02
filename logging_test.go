@@ -269,7 +269,7 @@ func TestAgentTraceLogsRequestToolAndCompactionEvents(t *testing.T) {
 		}
 	}
 
-	// Compaction logs stubbing and summarization events.
+	// Compaction logs summarization events with fallback summary.
 	logBuf.Reset()
 	history := []Message{{Role: "system", Content: "sys"}}
 	for i := 0; i < 5; i++ {
@@ -280,13 +280,16 @@ func TestAgentTraceLogsRequestToolAndCompactionEvents(t *testing.T) {
 		)
 	}
 	compactAgent := &Agent{history: history, contextLimit: 100, trace: logger}
-	compactAgent.pruneHistory()
-	entries = traceEntries(t, logBuf.String())
-	if findTraceEvent(entries, "compaction.stub") == nil {
-		t.Errorf("missing compaction.stub in %s", logBuf.String())
+	res := compactAgent.compactHistory(context.Background())
+	if !res.Compacted {
+		t.Fatalf("compaction did not run: %+v", res)
 	}
-	if findTraceEvent(entries, "compaction.summarize") == nil {
+	entries = traceEntries(t, logBuf.String())
+	summarize := findTraceEvent(entries, "compaction.summarize")
+	if summarize == nil {
 		t.Errorf("missing compaction.summarize in %s", logBuf.String())
+	} else if summarize["source"] != "fallback" {
+		t.Errorf("compaction source = %v, want fallback", summarize["source"])
 	}
 	if strings.Contains(logBuf.String(), secret) {
 		t.Errorf("logs leaked secret: %s", logBuf.String())

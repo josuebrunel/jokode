@@ -131,6 +131,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.render()
 		m.view.GotoBottom()
 		return m, nil
+	case compactionMsg:
+		m.add("meta", "Auto-compacted: "+msg.result.Message())
+		return m, nil
 	case warnMsg:
 		m.add("warn", string(msg))
 		return m, nil

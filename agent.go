@@ -38,6 +38,7 @@ const (
 	defaultTurnTimeout    = 10 * time.Minute
 	defaultMaxRetries     = 3
 	defaultRetryBase      = 500 * time.Millisecond
+	defaultMaxTurns       = 25
 	maxParallelTools      = 4
 )
 
@@ -88,6 +89,7 @@ type Agent struct {
 	maxRetries          int
 	retryBase           time.Duration
 	maxTurns            int
+	compactionThreshold int
 	tokenBudget         int
 	costBudget          float64
 	pricing             ModelPricing
@@ -114,6 +116,7 @@ type Agent struct {
 	sessionCacheWriteTokens int
 	sessionOutputTokens     int
 	lastContextTokens       int
+	contextBaselineEstimate int
 }
 
 // Steer queues a user message to be added to the conversation at the next
@@ -151,6 +154,7 @@ func (a *Agent) resetSessionUsage() {
 	a.sessionCacheWriteTokens = 0
 	a.sessionOutputTokens = 0
 	a.lastContextTokens = 0
+	a.contextBaselineEstimate = 0
 }
 
 func (a *Agent) sessionTotalTokens() int {
@@ -162,13 +166,22 @@ func (a *Agent) sessionCostEstimate() CostEstimate {
 		a.sessionPromptTokens, a.sessionCachedTokens, a.sessionCacheWriteTokens, a.sessionOutputTokens)
 }
 
-// contextTokens returns the last request context size, or an estimate from
-// history before the first provider turn completes.
+// contextTokens returns the last reported request context size plus a
+// conservative estimate for messages added since then, or a full estimator
+// before the first provider turn reports usage.
 func (a *Agent) contextTokens() int {
+	est := a.estimateHistoryTokens()
 	if a.lastContextTokens > 0 {
-		return a.lastContextTokens
+		if a.contextBaselineEstimate <= 0 {
+			return a.lastContextTokens
+		}
+		delta := est - a.contextBaselineEstimate
+		if delta < 0 {
+			delta = 0
+		}
+		return a.lastContextTokens + delta
 	}
-	return a.estimateHistoryTokens()
+	return est
 }
 
 func (a *Agent) budgetCaps() BudgetCaps {
@@ -597,11 +610,15 @@ func (a *Agent) streamAttempt(ctx context.Context, attempt int) (Message, bool, 
 		a.sessionCacheWriteTokens += usage.cacheWrite
 		a.sessionOutputTokens += usage.output
 		a.lastContextTokens = usage.prompt + usage.output
+		a.contextBaselineEstimate = a.estimateHistoryTokens()
 		msg.PromptTokens = usage.prompt
 		msg.CachedTokens = usage.cached
 		msg.CacheWriteTokens = usage.cacheWrite
 		msg.OutputTokens = usage.output
 		a.send(usage)
+	} else {
+		a.lastContextTokens = 0
+		a.contextBaselineEstimate = 0
 	}
 	a.trace.Log("request.end", map[string]any{
 		"provider": a.provider, "model": a.model, "attempt": attempt,
@@ -959,7 +976,7 @@ func (a *Agent) effectiveMaxTurns() int {
 	if a.maxTurns > 0 {
 		return a.maxTurns
 	}
-	return 25
+	return defaultMaxTurns
 }
 
 // Run loops model -> tools -> model until the model stops asking for tools.
@@ -993,6 +1010,11 @@ func (a *Agent) Run(ctx context.Context, prompt string, planMode bool) {
 			return
 		}
 		a.history = append(a.history, msg)
+		if a.lastContextTokens > 0 {
+			a.contextBaselineEstimate = a.estimateHistoryTokens()
+		} else {
+			a.contextBaselineEstimate = 0
+		}
 		if err := a.checkBudget(); err != nil {
 			for _, tc := range msg.ToolCalls {
 				a.history = append(a.history, Message{
@@ -1025,134 +1047,12 @@ func (a *Agent) Run(ctx context.Context, prompt string, planMode bool) {
 		for i, tc := range msg.ToolCalls {
 			a.history = append(a.history, Message{Role: "tool", ToolCallID: tc.ID, Content: results[i]})
 		}
-		// Prune history if we're at 70% of context limit
-		a.pruneHistory()
+		if res := a.compactHistory(ctx); res.Compacted {
+			sendTool(a.send, compactionMsg{result: res})
+		}
 		a.saveProgress()
 	}
 	err := fmt.Errorf("stopped after %d turns", maxTurns)
 	a.trace.Log("run.end", map[string]any{"turn": maxTurns, "error": err.Error()})
 	a.send(doneMsg{err})
-}
-
-// pruneHistory reduces history size when approaching context limit.
-// 1. First, stub old tool results (replace content with "[stubbed]") in one batch
-// 2. If still over limit, summarize older turns (user+assistant pairs)
-// Never separates a tool call from its result.
-func (a *Agent) pruneHistory() {
-	if a.contextLimit <= 0 {
-		return
-	}
-	threshold := a.contextLimit * 70 / 100
-	estimatedTokens := a.estimateHistoryTokens()
-	if estimatedTokens <= threshold {
-		return
-	}
-	beforeTokens := estimatedTokens
-
-	// Phase 1: Stub old tool results (keep system prompt and recent turns intact)
-	// Find tool messages that are not in the last 3 tool-result pairs
-	toolIndices := []int{}
-	for i, msg := range a.history {
-		if msg.Role == "tool" {
-			toolIndices = append(toolIndices, i)
-		}
-	}
-
-	// Keep the last 3 tool results unstubbed
-	stubCount := len(toolIndices) - 3
-	if stubCount > 0 {
-		for i := 0; i < stubCount; i++ {
-			idx := toolIndices[i]
-			if a.history[idx].Content != "[stubbed]" {
-				a.history[idx].Content = "[stubbed]"
-			}
-		}
-		estimatedTokens = a.estimateHistoryTokens()
-		a.trace.Log("compaction.stub", map[string]any{
-			"stubbed": stubCount, "tokens_before": beforeTokens,
-			"tokens_after": estimatedTokens, "threshold": threshold,
-		})
-		if estimatedTokens <= threshold {
-			return
-		}
-	}
-
-	// Phase 2: Summarize older turns (user+assistant pairs before the last 3)
-	// Find user messages that have assistant responses
-	type turn struct {
-		userIdx      int
-		assistantIdx int
-	}
-	var turns []turn
-	for i := 1; i < len(a.history); i++ { // skip system prompt at index 0
-		if a.history[i].Role == "user" {
-			// Find the next assistant message
-			for j := i + 1; j < len(a.history); j++ {
-				if a.history[j].Role == "assistant" {
-					turns = append(turns, turn{userIdx: i, assistantIdx: j})
-					i = j
-					break
-				}
-			}
-		}
-	}
-
-	// Keep last 3 turns, summarize the rest
-	summarizeCount := len(turns) - 3
-	if summarizeCount > 0 {
-		// Build summary of old turns
-		var summary strings.Builder
-		summary.WriteString("[Summary of earlier conversation: ")
-		for i := 0; i < summarizeCount; i++ {
-			t := turns[i]
-			userMsg := a.history[t.userIdx]
-			assistantMsg := a.history[t.assistantIdx]
-			summary.WriteString(fmt.Sprintf("User: %s; Assistant: %s; ", truncateStr(userMsg.Content, 100), truncateStr(assistantMsg.Content, 100)))
-		}
-		summary.WriteString("]")
-
-		// Replace old turns with summary
-		lastIdx := turns[summarizeCount-1].assistantIdx
-
-		newHistory := []Message{a.history[0]} // Keep system prompt
-		newHistory = append(newHistory, Message{Role: "user", Content: summary.String()})
-		// Add remaining turns
-		for i := summarizeCount; i < len(turns); i++ {
-			newHistory = append(newHistory, a.history[turns[i].userIdx])
-			newHistory = append(newHistory, a.history[turns[i].assistantIdx])
-		}
-		// Add any trailing messages (tool results after last assistant)
-		for i := lastIdx + 1; i < len(a.history); i++ {
-			newHistory = append(newHistory, a.history[i])
-		}
-		a.history = newHistory
-		a.trace.Log("compaction.summarize", map[string]any{
-			"summarized_turns": summarizeCount,
-			"tokens_before":    beforeTokens,
-			"tokens_after":     a.estimateHistoryTokens(),
-			"threshold":        threshold,
-		})
-	}
-}
-
-func (a *Agent) estimateHistoryTokens() int {
-	total := 0
-	for _, msg := range a.history {
-		total += len(msg.Content) / 4 // rough estimate: 4 chars per token
-		total += len(msg.Reasoning) / 4
-		for _, tc := range msg.ToolCalls {
-			total += len(tc.Function.Name) / 4
-			total += len(tc.Function.Arguments) / 4
-		}
-	}
-	// Add estimated tool definitions overhead
-	total += 2000
-	return total
-}
-
-func truncateStr(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "..."
 }

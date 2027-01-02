@@ -54,6 +54,7 @@ func applySessionToAgent(agent *Agent, session *Session) {
 	agent.sessionOutputTokens = session.OutputTokens
 	agent.sessionCacheWriteTokens = 0
 	agent.lastContextTokens = 0
+	agent.contextBaselineEstimate = 0
 }
 
 func prepareRuntime(store *SessionStore, overrides RuntimeOverrides) (*Agent, *os.Root, *RuntimeConfig, error) {
@@ -75,26 +76,28 @@ func prepareRuntime(store *SessionStore, overrides RuntimeOverrides) (*Agent, *o
 		systemPrompt += "\n\nProject notes (AGENTS.md):\n" + agentsMD
 	}
 	agent := &Agent{
-		provider:       cfg.Provider.Name,
-		baseURL:        cfg.BaseURL,
-		key:            cfg.APIKey,
-		model:          cfg.Model,
-		effort:         cfg.Variant,
-		root:           root,
-		contextLimit:   cfg.ContextLimit,
-		outputLimit:    cfg.OutputLimit,
-		contextLocked:  cfg.ContextLocked,
-		outputLocked:   cfg.OutputLocked,
-		pricing:        cfg.Pricing,
-		tokenBudget:    cfg.TokenBudget,
-		costBudget:     cfg.CostBudget,
-		history:        []Message{{Role: "system", Content: systemPrompt}},
-		store:          store,
-		requestTimeout: cfg.RequestTimeout,
-		turnTimeout:    cfg.TurnTimeout,
-		bashTimeout:    cfg.BashTimeout,
-		bashGuard:      bashGuard,
-		maxRetries:     cfg.MaxRetries,
+		provider:            cfg.Provider.Name,
+		baseURL:             cfg.BaseURL,
+		key:                 cfg.APIKey,
+		model:               cfg.Model,
+		effort:              cfg.Variant,
+		root:                root,
+		contextLimit:        cfg.ContextLimit,
+		outputLimit:         cfg.OutputLimit,
+		contextLocked:       cfg.ContextLocked,
+		outputLocked:        cfg.OutputLocked,
+		pricing:             cfg.Pricing,
+		tokenBudget:         cfg.TokenBudget,
+		costBudget:          cfg.CostBudget,
+		history:             []Message{{Role: "system", Content: systemPrompt}},
+		store:               store,
+		requestTimeout:      cfg.RequestTimeout,
+		turnTimeout:         cfg.TurnTimeout,
+		bashTimeout:         cfg.BashTimeout,
+		bashGuard:           bashGuard,
+		compactionThreshold: cfg.CompactionThreshold,
+		maxTurns:            cfg.MaxTurns,
+		maxRetries:          cfg.MaxRetries,
 	}
 	return agent, root, cfg, nil
 }
@@ -149,6 +152,9 @@ func runTUI(opts cliOptions) error {
 		return err
 	}
 	agent.permissionOverrides = opts.permissions
+	if opts.maxTurns > 0 {
+		agent.maxTurns = opts.maxTurns
+	}
 	defer root.Close()
 	defer agent.stopBashJobs()
 
@@ -322,6 +328,17 @@ func runHeadlessWithContext(parent context.Context, opts cliOptions, stdout, std
 				emitter.emit("tool_output", map[string]any{"name": m.name, "line": m.line})
 			} else {
 				fmt.Fprintf(stderr, "[%s] %s\n", m.name, m.line)
+			}
+		case compactionMsg:
+			if emitter != nil {
+				emitter.emit("compaction", map[string]any{
+					"before_tokens": m.result.BeforeTokens, "after_tokens": m.result.AfterTokens,
+					"threshold_tokens": m.result.ThresholdTokens, "source": m.result.Source,
+					"summarized_messages": m.result.SummarizedMessages, "kept_messages": m.result.KeptMessages,
+					"message": m.result.Message(),
+				})
+			} else {
+				fmt.Fprintf(stderr, "[compact] %s\n", m.result.Message())
 			}
 		case toolEndMsg:
 			if emitter != nil {

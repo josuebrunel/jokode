@@ -86,6 +86,8 @@ type Config struct {
 	OutputLimit           int                        `json:"output_limit,omitempty"`
 	TokenBudget           int                        `json:"token_budget,omitempty"`
 	CostBudget            float64                    `json:"cost_budget,omitempty"`
+	CompactionThreshold   int                        `json:"compaction_threshold,omitempty"`
+	MaxTurns              int                        `json:"max_turns,omitempty"`
 	DangerousBashPatterns []string                   `json:"dangerous_bash_patterns,omitempty"`
 	DangerousBashAction   string                     `json:"dangerous_bash_action,omitempty"`
 }
@@ -109,20 +111,23 @@ type RuntimeConfig struct {
 	Pricing               ModelPricing
 	TokenBudget           int
 	CostBudget            float64
+	CompactionThreshold   int
+	MaxTurns              int
 	DangerousBashPatterns []string
 	DangerousBashAction   string
 }
 
 type RuntimeOverrides struct {
-	Provider     string
-	Model        string
-	Variant      string
-	BaseURL      string
-	ContextLimit int
-	OutputLimit  int
-	TokenBudget  int
-	CostBudget   float64
-	BashTimeout  time.Duration
+	Provider            string
+	Model               string
+	Variant             string
+	BaseURL             string
+	ContextLimit        int
+	OutputLimit         int
+	TokenBudget         int
+	CostBudget          float64
+	BashTimeout         time.Duration
+	CompactionThreshold int
 }
 
 func jokodDir() (string, error) {
@@ -1110,6 +1115,38 @@ func (s *SessionStore) ResolveConfigWithOverrides(overrides RuntimeOverrides) (*
 	if overrides.ContextLimit < 0 || overrides.OutputLimit < 0 || overrides.TokenBudget < 0 || overrides.CostBudget < 0 {
 		return nil, fmt.Errorf("limit and budget overrides must be positive")
 	}
+	if cfg.MaxTurns < 0 {
+		return nil, fmt.Errorf("invalid max_turns %d: must be positive", cfg.MaxTurns)
+	}
+	maxTurns := defaultMaxTurns
+	if cfg.MaxTurns > 0 {
+		maxTurns = cfg.MaxTurns
+	} else if raw := strings.TrimSpace(os.Getenv("JOKOD_MAX_TURNS")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			return nil, fmt.Errorf("invalid JOKOD_MAX_TURNS %q: must be positive", raw)
+		}
+		maxTurns = n
+	}
+	if cfg.CompactionThreshold < 0 || cfg.CompactionThreshold > 100 {
+		return nil, fmt.Errorf("invalid compaction_threshold %d: use 1-100", cfg.CompactionThreshold)
+	}
+	compactionThreshold := defaultCompactionThreshold
+	if cfg.CompactionThreshold > 0 {
+		compactionThreshold = cfg.CompactionThreshold
+	} else if raw := strings.TrimSpace(os.Getenv("JOKOD_COMPACTION_THRESHOLD")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 || n > 100 {
+			return nil, fmt.Errorf("invalid JOKOD_COMPACTION_THRESHOLD %q: use 1-100", raw)
+		}
+		compactionThreshold = n
+	}
+	if overrides.CompactionThreshold < 0 || overrides.CompactionThreshold > 100 {
+		return nil, fmt.Errorf("invalid compact-threshold: use 1-100")
+	}
+	if overrides.CompactionThreshold > 0 {
+		compactionThreshold = overrides.CompactionThreshold
+	}
 	dangerousBashAction := strings.ToLower(strings.TrimSpace(cfg.DangerousBashAction))
 	if dangerousBashAction == "" {
 		dangerousBashAction = bashGuardAsk
@@ -1231,6 +1268,8 @@ func (s *SessionStore) ResolveConfigWithOverrides(overrides RuntimeOverrides) (*
 		Pricing:               pricing,
 		TokenBudget:           tokenBudget,
 		CostBudget:            costBudget,
+		CompactionThreshold:   compactionThreshold,
+		MaxTurns:              maxTurns,
 		DangerousBashPatterns: dangerousBashPatterns,
 		DangerousBashAction:   dangerousBashAction,
 	}, nil

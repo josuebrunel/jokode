@@ -99,8 +99,12 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 		m.add("meta", "History cleared")
 		return nil
 	case "/compact":
-		m.agent.pruneHistory()
-		m.add("meta", "History compacted")
+		if m.agent == nil {
+			m.add("warn", "Agent is not available")
+			return nil
+		}
+		res := m.agent.compactHistory(context.Background())
+		m.add("meta", res.Message())
 		return nil
 	case "/copy":
 		text := m.lastAssistantText()

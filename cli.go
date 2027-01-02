@@ -107,7 +107,7 @@ func parseArgs(args []string) (cliOptions, error) {
 	fs.BoolVar(&opts.autoApprove, "auto", false, "auto-approve tool calls during run")
 	fs.BoolVar(&opts.jsonOutput, "json", false, "write NDJSON events during run")
 	fs.StringVar(&opts.runMode, "mode", "", "run mode: plan or build")
-	fs.IntVar(&opts.maxTurns, "max-turns", 0, "maximum model turns during run")
+	fs.IntVar(&opts.maxTurns, "max-turns", 0, "maximum model turns per run")
 	fs.DurationVar(&opts.timeout, "timeout", 0, "overall timeout for run")
 	fs.DurationVar(&opts.overrides.BashTimeout, "bash-timeout", 0, "timeout for bash commands (e.g. 2m)")
 	fs.StringVar(&opts.promptFile, "prompt-file", "", "read run prompt from a file")
@@ -132,6 +132,7 @@ func parseArgs(args []string) (cliOptions, error) {
 	fs.IntVar(&opts.overrides.ContextLimit, "context", 0, "context window override for this run")
 	fs.IntVar(&opts.overrides.OutputLimit, "output-limit", 0, "output token limit override for this run")
 	fs.IntVar(&opts.overrides.TokenBudget, "token-budget", 0, "maximum session tokens for this run")
+	fs.IntVar(&opts.overrides.CompactionThreshold, "compact-threshold", 0, "auto-compaction threshold as percent of context limit (default 70)")
 	fs.Float64Var(&opts.overrides.CostBudget, "cost-budget", 0, "maximum estimated cost (USD) for this run")
 	fs.StringVar(&opts.syncSource, "source", "", "catalog URL or local file for sync")
 	fs.StringVar(&opts.syncSource, "catalog", "", "catalog URL or local file for sync")
@@ -305,6 +306,9 @@ func parseArgs(args []string) (cliOptions, error) {
 	if opts.overrides.BashTimeout < 0 {
 		return opts, fmt.Errorf("bash-timeout must be positive")
 	}
+	if opts.overrides.CompactionThreshold < 0 || opts.overrides.CompactionThreshold > 100 {
+		return opts, fmt.Errorf("compact-threshold must be between 1 and 100")
+	}
 	if opts.promptFile != "" && opts.stdinPrompt {
 		return opts, fmt.Errorf("prompt-file and stdin cannot be combined")
 	}
@@ -414,7 +418,7 @@ func printUsage(w io.Writer) {
 		{"--auto", "Auto-approve tool calls during headless run"},
 		{"--json", "Write NDJSON events during headless run"},
 		{"--mode plan|build", "Headless run mode (default build)"},
-		{"--max-turns <n>", "Maximum model turns during headless run (default 25)"},
+		{"--max-turns <n>", "Maximum model turns per run (default 25)"},
 		{"--timeout <duration>", "Overall timeout for headless run (e.g. 30s, 5m)"},
 		{"--bash-timeout <duration>", "Timeout for bash commands (default 2m)"},
 		{"--prompt-file, -f <path>", "Read headless run prompt from a file"},
@@ -430,6 +434,7 @@ func printUsage(w io.Writer) {
 		{"--context-limit <n>", "Context window override for this run (alias --context)"},
 		{"--output-limit <n>", "Output token limit override for this run"},
 		{"--token-budget <n>", "Stop the run/session after this many tokens"},
+		{"--compact-threshold <percent>", "Auto-compaction threshold as percent of context limit (default 70)"},
 		{"--cost-budget <usd>", "Stop the run/session after this estimated cost (USD)"},
 		{"--sync [--source|--catalog|--url <source>]", "Sync the model catalog"},
 		{"-n, --limit <count>", "Maximum sessions to list"},

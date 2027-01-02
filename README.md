@@ -111,7 +111,7 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 - **Model limits & cost estimates**: Context/output limits and pricing come from the active catalog model; per-turn and session costs include input, output, cache-read, and cache-write rates
 - **Budgets**: Optional token or cost caps (`--token-budget`, `--cost-budget`, config, or env) stop a run/session with a clear message before more work is done
 - **Retries and timeouts**: Bounded exponential backoff with jitter for 429, 5xx, transient network errors, and timeouts before any output is streamed; honors `Retry-After`; non-retryable 4xx errors fail fast with actionable messages; request/turn timeouts and retry count are configurable
-- **History pruning**: At 70% context, stubs old tool results then summarizes older turns
+- **Token-aware compaction**: Tracks reported prompt tokens plus a conservative estimator (ASCII/non-ASCII aware, strips unsent reasoning/thoughts); at a configurable threshold (default 70% of context) it summarizes older history with a model-generated summary or deterministic fallback while preserving complete assistant tool-call/tool-result groups and the latest user turn; `/compact` reports whether and how many tokens were compacted and auto-compaction notifies the TUI
 - **Plan/Build modes**: Tab to switch; Build is red and autonomous by default, Plan is blue, refuses write/edit, and asks before bash commands
 - **Permission choices**: Tool approvals show selectable options (`Allow once`, `Always allow`, `Deny`) with arrow/Enter selection or `y`/`a`/`n` shortcuts; `Always allow` saves an exact tool/target rule
 - **CLI permissions**: One-off `--allow`/`--deny` flags, persisted rules via `jokod permissions`, and numbered approval choices during headless `run`
@@ -154,7 +154,7 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 | `Up` / `Down`, `Enter` | Select and confirm a permission choice |
 | `y` / `a` / `n` | Quickly allow once, always allow, or deny a permission prompt |
 | `/clear` | Clear history |
-| `/compact` | Prune history now |
+| `/compact` | Compact history now and report token savings |
 | `/undo` | Restore the latest workspace checkpoint |
 | `/copy` | Copy the last assistant response to the clipboard |
 | `/init` | Initialize a new session |
@@ -186,6 +186,7 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 | `jokod --bash-timeout <duration>` | Override the bash command timeout for this run (default 2m) |
 | `jokod --context-limit <n>` / `--output-limit <n>` | Override catalog context/output limits for this run |
 | `jokod --token-budget <n>` / `--cost-budget <usd>` | Stop the run/session after a token or estimated-cost cap |
+| `jokod --compact-threshold <percent>` / `--max-turns <n>` | Configure auto-compaction threshold and model turn cap |
 | `jokod --allow <tool[:target]>` / `--deny <tool[:target]>` | One-off permission overrides (repeatable) |
 | `jokod --debug` / `--verbose` | Write structured, redacted debug logs |
 | `jokod --log-file <dest>` | Debug log destination: `stderr`, `off`, or a file path |
@@ -203,7 +204,7 @@ jokod run --json --prompt-file task.md --auto
 printf 'summarize the changes on this branch' | jokod run --json --stdin --mode plan
 ```
 
-With `--json`, stdout contains one JSON object per line. Event types are `run_start`, `delta`, `reasoning_delta`, `thought_start`, `tool_call`, `tool_start`, `tool_output`, `tool_end`, `approval`, `approval_result`, `warning`, `usage`, and `result`. `tool_output` streams the current bash output line; in plain mode the same lines go to stderr prefixed with `[bash]`. `run_start` includes `context_limit` (and `output_limit` when known); `usage` includes `cost_usd`, `session_cost_usd`, `context_used`, `context_limit`, and `context_percent`. The final `result` event includes `status` (`ok`, `error`, `cancelled`, or `timeout`), `session_id`, `content`, token totals, `cost_usd`, context usage (`context_used`, `context_limit`, `context_percent`), configured budgets, and `error` when present. Without `--json`, headless output stays plain text, tool/approval notices go to stderr, and a final `[usage]` summary on stderr reports context percent/window, tokens, and estimated cost.
+With `--json`, stdout contains one JSON object per line. Event types are `run_start`, `delta`, `reasoning_delta`, `thought_start`, `tool_call`, `tool_start`, `tool_output`, `tool_end`, `approval`, `approval_result`, `compaction`, `warning`, `usage`, and `result`. `compaction` reports automatic history compaction with before/after token counts, threshold, summary source, and message counts. `tool_output` streams the current bash output line; in plain mode the same lines go to stderr prefixed with `[bash]`. `run_start` includes `context_limit` (and `output_limit` when known); `usage` includes `cost_usd`, `session_cost_usd`, `context_used`, `context_limit`, and `context_percent`. The final `result` event includes `status` (`ok`, `error`, `cancelled`, or `timeout`), `session_id`, `content`, token totals, `cost_usd`, context usage (`context_used`, `context_limit`, `context_percent`), configured budgets, and `error` when present. Without `--json`, headless output stays plain text, tool/approval notices go to stderr, and a final `[usage]` summary on stderr reports context percent/window, tokens, and estimated cost.
 
 `SIGINT` and `SIGTERM` cancel the active request, stop waiting for approvals, save completed progress, emit a cancelled `result` in JSON mode, and exit with a deterministic code: `0` success, `1` run error, `2` CLI usage error, `124` timeout, and `130` cancellation or signal.
 
@@ -255,6 +256,8 @@ User settings and secrets live in `~/.jokod/config.json` with `0600` permissions
   "max_retries": 3,
   "context_limit": 1050000,
   "output_limit": 128000,
+  "compaction_threshold": 70,
+  "max_turns": 25,
   "token_budget": 250000,
   "cost_budget": 5,
   "dangerous_bash_action": "ask",
@@ -262,7 +265,7 @@ User settings and secrets live in `~/.jokod/config.json` with `0600` permissions
 }
 ```
 
-`bash_timeout` sets how long foreground bash commands may run before their process group is killed (default 2m); a tool call can override it with `timeout_seconds`. `dangerous_bash_action` controls high-risk bash commands (`ask` by default, `deny` to block, or `off` to disable guardrails); `dangerous_bash_patterns`, when non-empty, replaces the built-in regex list. `context_limit` and `output_limit` override catalog limits when set; leave them unset to use the active model's catalog values (falling back to 128K context when the catalog has no entry). `token_budget` and `cost_budget` cap session usage for a run: when exceeded, the agent stops before running more tools or turns and reports a clear `budget exceeded` message. Leave budgets at `0`/unset to disable them.
+`bash_timeout` sets how long foreground bash commands may run before their process group is killed (default 2m); a tool call can override it with `timeout_seconds`. `dangerous_bash_action` controls high-risk bash commands (`ask` by default, `deny` to block, or `off` to disable guardrails); `dangerous_bash_patterns`, when non-empty, replaces the built-in regex list. `compaction_threshold` is the percentage of the context limit that triggers auto-compaction (default 70), and `max_turns` caps model turns per run (default 25); both also accept `JOKOD_COMPACTION_THRESHOLD` / `JOKOD_MAX_TURNS` fallbacks, and `--compact-threshold` / `--max-turns` override them for one run. Compaction summarizes older groups with a separate model request (falling back to a deterministic local summary on failure), preserving complete assistant tool-call/tool-result groups and the latest user turn. `context_limit` and `output_limit` override catalog limits when set; leave them unset to use the active model's catalog values (falling back to 128K context when the catalog has no entry). `token_budget` and `cost_budget` cap session usage for a run: when exceeded, the agent stops before running more tools or turns and reports a clear `budget exceeded` message. Leave budgets at `0`/unset to disable them.
 
 Default providers are seeded from the embedded catalog (`catalog.json`) on first run. Model lists are stored in `catalog_providers` / `catalog_models` in `~/.jokod/jokod.db`; legacy `models` arrays or custom providers in `config.json` are imported into the catalog tables on load. Built-in provider metadata is refreshed from the catalog while your API keys and enabled flags stay in `config.json`.
 
@@ -341,6 +344,7 @@ jokod run --context-limit 64000 --output-limit 4096 --token-budget 50000 --cost-
 - API keys: `providers.<name>.api_key` first, then the provider's `api_key_env` variable; Google also falls back to `GOOGLE_API_KEY`.
 - Provider, model, variant and base URL come from `config.json` first. `PROVIDER`, `MODEL`, `VARIANT`/`EFFORT`, `JOKOD_BASE_URL`, and `OPENAI_BASE_URL` (for `openai`) are fallbacks only.
 - Retry and timeout settings come from `request_timeout`, `turn_timeout`, `bash_timeout`, and `max_retries` in `config.json`, with `JOKOD_REQUEST_TIMEOUT`, `JOKOD_TURN_TIMEOUT`, `JOKOD_BASH_TIMEOUT`, and `JOKOD_MAX_RETRIES` as fallbacks; defaults are 2m per request, 10m per turn, 2m per bash command, and 3 retries. `--bash-timeout` and a bash call's `timeout_seconds` override the bash timeout.
+- Compaction and turn limits come from `compaction_threshold`/`max_turns` in `config.json`, then `JOKOD_COMPACTION_THRESHOLD`/`JOKOD_MAX_TURNS`, then `--compact-threshold`/`--max-turns` (CLI wins); defaults are 70% and 25 turns.
 - Context and output limits come from the active catalog model first, then `context_limit`/`output_limit` in `config.json`, then `CONTEXT`/`JOKOD_OUTPUT_LIMIT`, then `--context-limit`/`--output-limit` (CLI wins). The active model's catalog pricing (`cost_input`, `cost_output`, `cost_cache_read`, `cost_cache_write`, in USD per million tokens) drives per-turn/session cost estimates; cache prices fall back to input pricing when absent.
 - Budgets come from `token_budget`/`cost_budget` in `config.json`, with `JOKOD_TOKEN_BUDGET`/`JOKOD_COST_BUDGET` fallbacks, and `--token-budget`/`--cost-budget` overrides. A budget stop ends the run/session with a clear error and skips remaining tool calls.
 - `--provider`, `--model`, `--variant`, `--base-url`, `--bash-timeout`, `--context-limit`, `--output-limit`, `--token-budget`, and `--cost-budget` override config for the current run and are never saved.
@@ -403,6 +407,7 @@ jokode/
 ├── session.go           # SQLite sessions/messages + FTS5
 ├── catalog.go           # Embedded catalog.json + SQLite catalog sync
 ├── cost.go              # Model limits/pricing, cost math, and budget caps
+├── compaction.go        # Token-aware compaction, summaries, estimator
 ├── bash.go              # Bash timeout, streaming capture, background jobs
 ├── checkpoint.go        # Per-turn workspace checkpoints and undo/restore
 ├── guard.go             # Dangerous bash command patterns and guardrail actions
