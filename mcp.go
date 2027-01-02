@@ -266,7 +266,13 @@ func (m *MCPManager) Close() error {
 
 // MCP tool for the model
 func mcpTool() any {
-	return tool("mcp", "MCP (Model Context Protocol) tool. Action: list, describe, or call. Server: server name from config. Tool: tool name (for describe/call). Args: JSON object for call.", "action", "server", "tool", "args")
+	return tool("mcp", "MCP (Model Context Protocol) tool. Action: list, describe, or call. Server: server name from config. Tool: tool name (for describe/call). Args: JSON object for call.",
+		map[string]any{
+			"action": stringParam("Action to perform: list, describe, or call."),
+			"server": stringParam("Server name from config."),
+			"tool":   stringParam("Tool name (for describe/call)."),
+			"args":   stringParam("JSON object of arguments for call."),
+		}, "action")
 }
 
 func runMCPTool(ctx context.Context, mgr *MCPManager, a toolArgs, planMode bool) (string, error) {

@@ -292,13 +292,25 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 
 func toolPermissionTarget(name string, args toolArgs) string {
 	switch name {
-	case "bash", "search":
+	case "bash":
 		return args.Command
-	case "read", "write", "edit", "fetch":
+	case "search":
+		return args.Query
+	case "fetch":
+		return args.URL
+	case "read", "write", "edit":
 		return args.Path
 	default:
 		return ""
 	}
+}
+
+func toolSummary(name string, args toolArgs) string {
+	detail := toolPermissionTarget(name, args)
+	if detail == "" {
+		return name
+	}
+	return name + " " + detail
 }
 
 func (a *Agent) permissionAction(tool, target string) string {
@@ -329,7 +341,7 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 	if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
 		return "invalid arguments: " + err.Error()
 	}
-	summary := name + " " + args.Path + args.Command
+	summary := toolSummary(name, args)
 	a.send(toolMsg(summary))
 
 	if a.planMode && (name == "write" || name == "edit") {

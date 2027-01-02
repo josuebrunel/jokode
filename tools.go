@@ -14,33 +14,67 @@ import (
 // ---------------------------------------------------------------- tools
 
 type toolArgs struct {
-	Command string `json:"command"`
-	Path    string `json:"path"`
-	Content string `json:"content"`
-	Old     string `json:"old"`
-	New     string `json:"new"`
+	Command string `json:"command,omitempty"`
+	Path    string `json:"path,omitempty"`
+	Content string `json:"content,omitempty"`
+	Old     string `json:"old,omitempty"`
+	New     string `json:"new,omitempty"`
+	Query   string `json:"query,omitempty"`
+	URL     string `json:"url,omitempty"`
 	Offset  int    `json:"offset,omitempty"`
 	Limit   int    `json:"limit,omitempty"`
 }
 
-func tool(name, desc string, params ...string) map[string]any {
-	props := map[string]any{}
-	for _, p := range params {
-		props[p] = map[string]string{"type": "string"}
+func stringParam(desc string) map[string]any {
+	return map[string]any{"type": "string", "description": desc}
+}
+
+func integerParam(desc string) map[string]any {
+	return map[string]any{"type": "integer", "description": desc}
+}
+
+func tool(name, desc string, props map[string]any, required ...string) map[string]any {
+	if required == nil {
+		required = []string{}
 	}
 	return map[string]any{"type": "function", "function": map[string]any{
 		"name": name, "description": desc,
-		"parameters": map[string]any{"type": "object", "properties": props, "required": params},
+		"parameters": map[string]any{"type": "object", "properties": props, "required": required},
 	}}
 }
 
 var tools = []any{
-	tool("read", "Read a file (path relative to the project root). Optional offset and limit for paging.", "path", "offset", "limit"),
-	tool("write", "Create or overwrite a file.", "path", "content"),
-	tool("edit", "Replace one exact, unique occurrence of old with new.", "path", "old", "new"),
-	tool("bash", "Run a shell command in the project root.", "command"),
-	tool("search", "Search the web (DuckDuckGo). Returns up to 5 results with title, URL, snippet.", "query"),
-	tool("fetch", "Fetch a URL and extract content as Markdown. With query, returns best matching passages. Without query, returns first 4000 chars.", "url", "query", "offset"),
+	tool("read", "Read a file (path relative to the project root). Returns numbered lines; use offset and limit to page through long files.",
+		map[string]any{
+			"path":   stringParam("Path relative to the project root."),
+			"offset": integerParam("Zero-based line offset to start from. Defaults to 0."),
+			"limit":  integerParam("Maximum number of lines to return. Defaults to 200."),
+		}, "path"),
+	tool("write", "Create or overwrite a file.",
+		map[string]any{
+			"path":    stringParam("Path relative to the project root."),
+			"content": stringParam("Complete file content."),
+		}, "path", "content"),
+	tool("edit", "Replace one exact, unique occurrence of old with new. old may span multiple lines.",
+		map[string]any{
+			"path": stringParam("Path relative to the project root."),
+			"old":  stringParam("Exact text to replace. Must occur exactly once in the file."),
+			"new":  stringParam("Replacement text."),
+		}, "path", "old", "new"),
+	tool("bash", "Run a shell command in the project root.",
+		map[string]any{
+			"command": stringParam("Shell command to execute with bash."),
+		}, "command"),
+	tool("search", "Search the web (DuckDuckGo). Returns up to 5 results with title, URL, snippet.",
+		map[string]any{
+			"query": stringParam("Search query."),
+		}, "query"),
+	tool("fetch", "Fetch a URL and extract content as Markdown. With query, returns best matching passages. Without query, returns first 4000 chars.",
+		map[string]any{
+			"url":    stringParam("HTTP or HTTPS URL to fetch."),
+			"query":  stringParam("Optional query used to select the most relevant passages."),
+			"offset": integerParam("Optional character offset for paging through the result."),
+		}, "url"),
 }
 
 const maxOutput = 30_000
@@ -112,12 +146,8 @@ func runTool(ctx context.Context, root *os.Root, name string, a toolArgs, planMo
 		filtered, _ := output.FilterOutput(a.Command, string(out), exitCode)
 		output.EnsureGitignore()
 		return filtered, err
-	case "search":
-		// search uses Command field for query
-		return runWebTool(ctx, name, toolArgs{Command: a.Command})
-	case "fetch":
-		// fetch uses Path for URL, Old for query, Offset for offset
-		return runWebTool(ctx, name, toolArgs{Path: a.Path, Old: a.Old, Offset: a.Offset})
+	case "search", "fetch":
+		return runWebTool(ctx, name, a)
 	}
 	return "", fmt.Errorf("unknown tool %q", name)
 }
@@ -155,17 +185,17 @@ type matchLoc struct {
 
 func findAllMatches(content, substr string) []matchLoc {
 	var matches []matchLoc
-	lines := strings.Split(content, "\n")
-	for i, line := range lines {
-		idx := 0
-		for {
-			idx = strings.Index(line[idx:], substr)
-			if idx == -1 {
-				break
-			}
-			matches = append(matches, matchLoc{line: i + 1})
-			idx += len(substr)
+	if substr == "" {
+		return matches
+	}
+	for offset := 0; offset <= len(content); {
+		idx := strings.Index(content[offset:], substr)
+		if idx < 0 {
+			break
 		}
+		pos := offset + idx
+		matches = append(matches, matchLoc{line: 1 + strings.Count(content[:pos], "\n")})
+		offset = pos + len(substr)
 	}
 	return matches
 }

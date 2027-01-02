@@ -509,22 +509,22 @@ func findPassages(content, query string) []string {
 // Tool definitions for the model
 func webTools() []any {
 	return []any{
-		tool("search", "Search the web (DuckDuckGo). Returns up to 5 results with title, URL, snippet.", "query"),
-		tool("fetch", "Fetch a URL and extract content as Markdown. With query, returns best matching passages. Without query, returns first 4000 chars.", "url", "query", "offset"),
+		tools[4],
+		tools[5],
 	}
 }
 
 func runWebTool(ctx context.Context, name string, args toolArgs) (string, error) {
 	switch name {
 	case "search":
-		results, err := searchWeb(ctx, args.Command) // Using Command field for query
+		results, err := searchWeb(ctx, args.Query)
 		if err != nil {
 			return "", err
 		}
 		data, _ := json.Marshal(results)
 		return string(data), nil
 	case "fetch":
-		result, err := fetchURL(ctx, args.Path, args.Old, args.Offset) // Path=url, Old=query, Offset=offset
+		result, err := fetchURL(ctx, args.URL, args.Query, args.Offset)
 		if err != nil {
 			return "", err
 		}
