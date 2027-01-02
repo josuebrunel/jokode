@@ -46,8 +46,13 @@ type (
 	thoughtDeltaMsg string
 	toolMsg         string
 	toolStartMsg    struct{ name, detail string }
-	phaseMsg        struct{ phase string }
-	approvalMsg     struct {
+	toolEndMsg      struct {
+		name, target string
+		err          error
+		outputChars  int
+	}
+	phaseMsg    struct{ phase string }
+	approvalMsg struct {
 		prompt   string
 		reply    chan bool
 		diffInfo *diff.DiffInfo // Diff information for display
@@ -73,6 +78,7 @@ type Agent struct {
 	turnTimeout         time.Duration
 	maxRetries          int
 	retryBase           time.Duration
+	maxTurns            int
 	planMode            bool
 	store               *SessionStore
 	trace               *trace.Logger
@@ -693,7 +699,17 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 		toolEntry["status"] = "ok"
 	}
 	a.trace.Log("tool.end", toolEntry)
+	if a.send != nil {
+		a.send(toolEndMsg{name: name, target: target, err: err, outputChars: len(out)})
+	}
 	return truncate(out)
+}
+
+func (a *Agent) effectiveMaxTurns() int {
+	if a.maxTurns > 0 {
+		return a.maxTurns
+	}
+	return 25
 }
 
 // Run loops model -> tools -> model until the model stops asking for tools.
@@ -704,7 +720,8 @@ func (a *Agent) Run(ctx context.Context, prompt string, planMode bool) {
 		"provider": a.provider, "model": a.model, "plan_mode": planMode,
 		"session_id": a.sessionID, "history_messages": len(a.history),
 	})
-	for turn := 1; turn <= 25; turn++ { // hard cap on turns
+	maxTurns := a.effectiveMaxTurns()
+	for turn := 1; turn <= maxTurns; turn++ { // hard cap on turns
 		if steered := a.takeSteering(); len(steered) > 0 {
 			a.history = append(a.history, steered...)
 			a.send(steerAppliedMsg{count: len(steered)})
@@ -732,8 +749,9 @@ func (a *Agent) Run(ctx context.Context, prompt string, planMode bool) {
 		a.pruneHistory()
 		a.saveProgress()
 	}
-	a.trace.Log("run.end", map[string]any{"turn": 25, "error": "stopped after 25 turns"})
-	a.send(doneMsg{errors.New("stopped after 25 turns")})
+	err := fmt.Errorf("stopped after %d turns", maxTurns)
+	a.trace.Log("run.end", map[string]any{"turn": maxTurns, "error": err.Error()})
+	a.send(doneMsg{err})
 }
 
 // pruneHistory reduces history size when approaching context limit.

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/josuebrunel/jokod/internal/permissions"
 )
@@ -41,6 +42,12 @@ type cliOptions struct {
 	permissionRule string
 	debug          bool
 	logFile        string
+	jsonOutput     bool
+	runMode        string
+	maxTurns       int
+	timeout        time.Duration
+	promptFile     string
+	stdinPrompt    bool
 }
 
 type stringListFlag []string
@@ -97,6 +104,13 @@ func parseArgs(args []string) (cliOptions, error) {
 	fs.StringVar(&opts.runMessage, "p", "", "run a message headlessly")
 	fs.StringVar(&opts.runMessage, "prompt", "", "run a message headlessly")
 	fs.BoolVar(&opts.autoApprove, "auto", false, "auto-approve tool calls during run")
+	fs.BoolVar(&opts.jsonOutput, "json", false, "write NDJSON events during run")
+	fs.StringVar(&opts.runMode, "mode", "", "run mode: plan or build")
+	fs.IntVar(&opts.maxTurns, "max-turns", 0, "maximum model turns during run")
+	fs.DurationVar(&opts.timeout, "timeout", 0, "overall timeout for run")
+	fs.StringVar(&opts.promptFile, "prompt-file", "", "read run prompt from a file")
+	fs.StringVar(&opts.promptFile, "f", "", "read run prompt from a file")
+	fs.BoolVar(&opts.stdinPrompt, "stdin", false, "read run prompt from stdin")
 	fs.BoolVar(&opts.debug, "debug", false, "write structured debug logs")
 	fs.BoolVar(&opts.debug, "verbose", false, "write structured debug logs")
 	fs.StringVar(&opts.logFile, "log-file", "", "debug log destination (stderr, off, or a file path)")
@@ -257,6 +271,22 @@ func parseArgs(args []string) (cliOptions, error) {
 	if opts.limit <= 0 {
 		return opts, fmt.Errorf("limit must be positive")
 	}
+	opts.runMode = strings.ToLower(strings.TrimSpace(opts.runMode))
+	if opts.runMode != "" && opts.runMode != "plan" && opts.runMode != "build" {
+		return opts, fmt.Errorf("mode must be plan or build")
+	}
+	if opts.maxTurns < 0 {
+		return opts, fmt.Errorf("max-turns must be positive")
+	}
+	if opts.timeout < 0 {
+		return opts, fmt.Errorf("timeout must be positive")
+	}
+	if opts.promptFile != "" && opts.stdinPrompt {
+		return opts, fmt.Errorf("prompt-file and stdin cannot be combined")
+	}
+	if strings.TrimSpace(opts.runMessage) != "" && (opts.promptFile != "" || opts.stdinPrompt) {
+		return opts, fmt.Errorf("message provided more than once")
+	}
 
 	// Top-level flag commands.
 	flagCommands := 0
@@ -310,7 +340,7 @@ func parseArgs(args []string) (cliOptions, error) {
 			opts.modelsProvider = opts.overrides.Provider
 		}
 	case cmdRun:
-		if strings.TrimSpace(opts.runMessage) == "" {
+		if strings.TrimSpace(opts.runMessage) == "" && opts.promptFile == "" && !opts.stdinPrompt {
 			return opts, fmt.Errorf("run requires a message")
 		}
 		if opts.sessionID != "" && opts.continueLast {
@@ -357,6 +387,12 @@ func printUsage(w io.Writer) {
 		{"--continue, -c", "Continue the last session"},
 		{"--run, -p, --prompt <message>", "Run headlessly with a message"},
 		{"--auto", "Auto-approve tool calls during headless run"},
+		{"--json", "Write NDJSON events during headless run"},
+		{"--mode plan|build", "Headless run mode (default build)"},
+		{"--max-turns <n>", "Maximum model turns during headless run (default 25)"},
+		{"--timeout <duration>", "Overall timeout for headless run (e.g. 30s, 5m)"},
+		{"--prompt-file, -f <path>", "Read headless run prompt from a file"},
+		{"--stdin", "Read headless run prompt from stdin"},
 		{"--debug, --verbose", "Write structured, redacted debug logs"},
 		{"--log-file <dest>", "Debug log destination: stderr, off, or a file path"},
 		{"--allow <tool[:target]>", "Allow a tool for this run (repeatable)"},

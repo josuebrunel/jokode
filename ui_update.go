@@ -73,6 +73,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.updateViewHeight()
 		return m, nil
+	case toolEndMsg:
+		return m, nil
 	case thoughtMsg:
 		m.phase = phaseThinking
 		m.finalizeThought()

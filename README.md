@@ -94,6 +94,7 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 - **Multi-provider**: OpenAI, Anthropic/Claude, Google, DeepSeek, OpenCode, NVIDIA, OpenRouter, Groq, Mistral, and xAI via OpenAI-compatible endpoints
 - **DB-backed model catalog**: Curated providers and recent models are embedded from `catalog.json`, stored in SQLite, and can be refreshed from the public repo with `jokod sync`
 - **CLI workflows**: List sessions, resume or continue sessions, list models, and run prompts headlessly with `--run`/`run` and `--auto`
+- **Headless automation**: `jokod run` supports NDJSON event streams (`--json`), Plan/Build selection (`--mode`), turn limits (`--max-turns`), overall timeouts (`--timeout`), prompts from files or stdin, signal-aware cancellation that saves progress, and deterministic exit codes
 - **TUI**: Bubble Tea v2 with a transcript sidebar, collapsed thoughts (including inline `<thought>` blocks, expanded via `Ctrl+O` with `Thought: <duration>` headers), dynamic action status (`Waiting for model…`, `Thinking…`, `Preparing shell command…`, `Running shell…` with the active command), run meta lines with duration and tok/s, token usage, and diff viewer
 - **API key prompt**: Type, bracketed-paste, or `Ctrl+V` an API key, masked while entering
 - **Slim read tool**: Optional offset/limit (default 200 lines), numbered lines, remaining lines note
@@ -169,7 +170,7 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 | `jokod resume <id>` / `jokod --resume <id>` | Start the TUI with a saved session |
 | `jokod continue` / `jokod --continue` | Start the TUI with the most recent session |
 | `jokod models [provider]` / `jokod --models` | List available `provider/model` pairs |
-| `jokod run <message>` / `jokod --run <message>` | Run headlessly and print the reply; `--auto` approves tool calls |
+| `jokod run <message>` / `jokod --run <message>` | Run headlessly and print the reply; `--auto` approves tool calls, `--json` emits NDJSON events, `--mode plan\|build`, `--max-turns n`, `--timeout duration`, `--prompt-file <path>`/`-f`, and `--stdin` are supported |
 | `jokod sync [source]` / `jokod --sync` | Fetch `catalog.json` (repo URL or local path) and update SQLite |
 | `jokod permissions [list]` | List saved tool permission rules |
 | `jokod permissions allow\|deny\|ask <tool[:target]>` | Save a permission rule (including an explicit `ask` override) |
@@ -179,6 +180,21 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 | `jokod --log-file <dest>` | Debug log destination: `stderr`, `off`, or a file path |
 
 `run`, `resume`, and `continue` can be combined so a headless run can continue a session (`jokod run --continue "next step"` or `jokod run --session <id> "next step"`). Set `JOKOD_CATALOG_URL` to point `jokod sync` at a custom catalog URL.
+
+### Headless automation and CI
+
+```bash
+# Stream newline-delimited JSON events and a final result
+jokod run --json --mode build --max-turns 8 --timeout 10m "fix the failing tests"
+
+# Read a long prompt from a file (or from stdin with --stdin)
+jokod run --json --prompt-file task.md --auto
+printf 'summarize the changes on this branch' | jokod run --json --stdin --mode plan
+```
+
+With `--json`, stdout contains one JSON object per line. Event types are `run_start`, `delta`, `reasoning_delta`, `thought_start`, `tool_call`, `tool_start`, `tool_end`, `approval`, `approval_result`, `warning`, `usage`, and `result`. The final `result` event includes `status` (`ok`, `error`, `cancelled`, or `timeout`), `session_id`, `content`, token totals, and `error` when present. Without `--json`, headless output stays plain text and tool/approval notices go to stderr.
+
+`SIGINT` and `SIGTERM` cancel the active request, stop waiting for approvals, save completed progress, emit a cancelled `result` in JSON mode, and exit with a deterministic code: `0` success, `1` run error, `2` CLI usage error, `124` timeout, and `130` cancellation or signal.
 
 ## Configuration
 
@@ -253,7 +269,7 @@ Events cover provider/model request metadata and payload previews, request laten
 
 ### Permissions
 
-Build mode allows `write`, `edit`, and `bash` by default; Plan mode refuses `write`/`edit` and asks before `bash`. Rules live under `permissions` in `config.json` and use `tool` or `tool:target` keys, where the target is the bash command or file path. Add an explicit `ask` or `deny` rule to restore prompts or block a tool in Build mode:
+Build mode allows `write`, `edit`, `apply_patch`, and `bash` by default; Plan mode refuses `write`/`edit`/`apply_patch` and asks before `bash`. Rules live under `permissions` in `config.json` and use `tool` or `tool:target` keys, where the target is the bash command or joined file paths. Add an explicit `ask` or `deny` rule to restore prompts or block a tool in Build mode:
 
 ```json
 {

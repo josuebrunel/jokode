@@ -3,10 +3,12 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -170,6 +172,51 @@ func runTUI(opts cliOptions) error {
 }
 
 func runHeadless(opts cliOptions, stdout, stderr io.Writer, stdin io.Reader) error {
+	return runHeadlessWithContext(context.Background(), opts, stdout, stderr, stdin)
+}
+
+func resolveHeadlessMessage(opts cliOptions, stdin io.Reader) (string, io.Reader, error) {
+	message := strings.TrimSpace(opts.runMessage)
+	if opts.promptFile != "" {
+		b, err := os.ReadFile(opts.promptFile)
+		if err != nil {
+			return "", stdin, fmt.Errorf("read prompt file: %w", err)
+		}
+		message = strings.TrimSpace(string(b))
+		if message == "" {
+			return "", stdin, fmt.Errorf("prompt file %s is empty", opts.promptFile)
+		}
+		return message, stdin, nil
+	}
+	if opts.stdinPrompt {
+		b, err := io.ReadAll(stdin)
+		if err != nil {
+			return "", stdin, fmt.Errorf("read prompt from stdin: %w", err)
+		}
+		message = strings.TrimSpace(string(b))
+		if message == "" {
+			return "", stdin, fmt.Errorf("stdin prompt is empty")
+		}
+		return message, strings.NewReader(""), nil
+	}
+	if message == "" {
+		return "", stdin, fmt.Errorf("run requires a message")
+	}
+	return message, stdin, nil
+}
+
+func runHeadlessWithContext(parent context.Context, opts cliOptions, stdout, stderr io.Writer, stdin io.Reader) error {
+	message, approvalInput, err := resolveHeadlessMessage(opts, stdin)
+	if err != nil {
+		return err
+	}
+	ctx := parent
+	var cancel context.CancelFunc
+	if opts.timeout > 0 {
+		ctx, cancel = context.WithTimeout(parent, opts.timeout)
+		defer cancel()
+	}
+
 	store, err := NewSessionStore()
 	if err != nil {
 		return fmt.Errorf("session store: %w", err)
@@ -185,6 +232,9 @@ func runHeadless(opts cliOptions, stdout, stderr io.Writer, stdin io.Reader) err
 		return err
 	}
 	agent.permissionOverrides = opts.permissions
+	if opts.maxTurns > 0 {
+		agent.maxTurns = opts.maxTurns
+	}
 	defer root.Close()
 
 	logger, closeLog, _, err := openTraceLogger("headless", opts, cfg, stderr, agent.key)
@@ -198,32 +248,111 @@ func runHeadless(opts cliOptions, stdout, stderr io.Writer, stdin io.Reader) err
 	if resumed != nil {
 		applySessionToAgent(agent, resumed)
 	}
+	planMode := opts.runMode == "plan"
+	modeName := "build"
+	if planMode {
+		modeName = "plan"
+	}
+	if agent.title == "" {
+		agent.title = clean(message)
+	}
+	var emitter *ndjsonEmitter
+	if opts.jsonOutput {
+		emitter = newNDJSONEmitter(stdout)
+	}
+	emitter.emit("run_start", map[string]any{
+		"session_id": agent.sessionID, "provider": agent.provider, "model": agent.model,
+		"mode": modeName, "resumed": resumed != nil, "auto": opts.autoApprove,
+	})
 	agent.trace.Log("run.start", map[string]any{
 		"mode": "headless", "provider": agent.provider, "model": agent.model,
 		"session_id": agent.sessionID, "resumed": resumed != nil, "auto": opts.autoApprove,
+		"plan_mode": planMode, "max_turns": agent.effectiveMaxTurns(), "timeout": opts.timeout.String(),
+		"json": opts.jsonOutput,
 	})
-	if agent.title == "" {
-		agent.title = clean(opts.runMessage)
-	}
 
 	var runErr error
-	reader := bufio.NewReader(stdin)
+	reader := bufio.NewReader(approvalInput)
 	agent.send = func(msg tea.Msg) {
 		switch m := msg.(type) {
 		case deltaMsg:
-			fmt.Fprint(stdout, string(m))
+			if emitter != nil {
+				emitter.emit("delta", map[string]any{"text": string(m)})
+			} else {
+				fmt.Fprint(stdout, string(m))
+			}
+		case thoughtDeltaMsg:
+			if emitter != nil {
+				emitter.emit("reasoning_delta", map[string]any{"text": string(m)})
+			}
 		case toolMsg:
-			fmt.Fprintf(stderr, "\n[tool] %s\n", string(m))
+			if emitter != nil {
+				emitter.emit("tool_call", map[string]any{"summary": string(m)})
+			} else {
+				fmt.Fprintf(stderr, "\n[tool] %s\n", string(m))
+			}
+		case toolStartMsg:
+			if emitter != nil {
+				emitter.emit("tool_start", map[string]any{"name": m.name, "detail": m.detail})
+			}
+		case toolEndMsg:
+			if emitter != nil {
+				fields := map[string]any{
+					"name": m.name, "target": m.target, "status": "ok", "output_chars": m.outputChars,
+				}
+				if m.err != nil {
+					fields["status"] = "error"
+					fields["error"] = m.err.Error()
+				}
+				emitter.emit("tool_end", fields)
+			}
 		case thoughtMsg:
-			fmt.Fprintln(stderr, "[thinking]")
+			if emitter != nil {
+				emitter.emit("thought_start", map[string]any{})
+			} else {
+				fmt.Fprintln(stderr, "[thinking]")
+			}
 		case approvalMsg:
+			if emitter != nil {
+				emitter.emit("approval", map[string]any{"tool": m.tool, "target": m.target, "prompt": m.prompt})
+			}
 			if opts.autoApprove {
+				if ctx.Err() != nil {
+					return
+				}
 				m.reply <- true
+				if emitter != nil {
+					emitter.emit("approval_result", map[string]any{"tool": m.tool, "target": m.target, "approved": true})
+				}
 				return
 			}
-			m.reply <- promptHeadlessApproval(&m, reader, stderr, store)
+			approvedCh := make(chan bool, 1)
+			go func() { approvedCh <- promptHeadlessApproval(&m, reader, stderr, store) }()
+			select {
+			case approved := <-approvedCh:
+				if emitter != nil {
+					emitter.emit("approval_result", map[string]any{"tool": m.tool, "target": m.target, "approved": approved})
+				}
+				m.reply <- approved
+			case <-ctx.Done():
+				if emitter != nil {
+					emitter.emit("approval_result", map[string]any{
+						"tool": m.tool, "target": m.target, "approved": false, "cancelled": true,
+					})
+				}
+			}
 		case warnMsg:
-			fmt.Fprintf(stderr, "\n[warn] %s\n", string(m))
+			if emitter != nil {
+				emitter.emit("warning", map[string]any{"message": string(m)})
+			} else {
+				fmt.Fprintf(stderr, "\n[warn] %s\n", string(m))
+			}
+		case usageMsg:
+			if emitter != nil {
+				emitter.emit("usage", map[string]any{
+					"total": m.total, "prompt": m.prompt, "cached": m.cached, "output": m.output,
+				})
+			}
 		case doneMsg:
 			if m.err != nil {
 				runErr = m.err
@@ -231,14 +360,49 @@ func runHeadless(opts cliOptions, stdout, stderr io.Writer, stdin io.Reader) err
 		}
 	}
 
-	agent.Run(context.Background(), opts.runMessage, false)
-	fmt.Fprintln(stdout)
-	agent.trace.Log("run.end", map[string]any{"mode": "headless", "session_id": agent.sessionID, "error": errorString(runErr)})
-	saveErr := saveAgentSession(store, agent)
-	if runErr != nil {
-		return runErr
+	agent.Run(ctx, message, planMode)
+
+	finalErr := runErr
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		if errors.Is(ctxErr, context.DeadlineExceeded) {
+			if opts.timeout > 0 {
+				finalErr = fmt.Errorf("run timed out after %s: %w", opts.timeout, ctxErr)
+			} else {
+				finalErr = fmt.Errorf("run timed out: %w", ctxErr)
+			}
+		} else {
+			finalErr = fmt.Errorf("run cancelled: %w", ctxErr)
+		}
 	}
-	return saveErr
+	saveErr := saveAgentSession(store, agent)
+	if finalErr == nil && saveErr != nil {
+		finalErr = saveErr
+	}
+	status := "ok"
+	switch {
+	case errors.Is(finalErr, context.Canceled):
+		status = "cancelled"
+	case errors.Is(finalErr, context.DeadlineExceeded):
+		status = "timeout"
+	case finalErr != nil:
+		status = "error"
+	}
+	if emitter != nil {
+		fields := map[string]any{
+			"status": status, "session_id": agent.sessionID, "content": lastAssistantContent(agent.history),
+			"prompt_tokens": agent.sessionPromptTokens, "cached_tokens": agent.sessionCachedTokens,
+			"output_tokens": agent.sessionOutputTokens,
+			"total_tokens":  agent.sessionPromptTokens + agent.sessionOutputTokens,
+		}
+		if finalErr != nil {
+			fields["error"] = finalErr.Error()
+		}
+		emitter.emit("result", fields)
+	} else {
+		fmt.Fprintln(stdout)
+	}
+	agent.trace.Log("run.end", map[string]any{"mode": "headless", "session_id": agent.sessionID, "error": errorString(finalErr)})
+	return finalErr
 }
 
 func runInit() error {

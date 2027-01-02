@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/signal"
 )
 
 var version = "dev"
@@ -28,12 +30,14 @@ func main() {
 	case cmdHelp:
 		printUsage(os.Stdout)
 	case cmdRun:
-		runErr = runHeadless(opts, os.Stdout, os.Stderr, os.Stdin)
+		ctx, stop := signal.NotifyContext(context.Background(), headlessSignals()...)
+		runErr = runHeadlessWithContext(ctx, opts, os.Stdout, os.Stderr, os.Stdin)
+		stop()
 	default:
 		runErr = runTUI(opts)
 	}
 	if runErr != nil {
 		fmt.Fprintln(os.Stderr, "jokod:", runErr)
-		os.Exit(1)
+		os.Exit(exitCodeForError(runErr))
 	}
 }
