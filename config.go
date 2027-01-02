@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -65,47 +66,51 @@ type FavoriteModel struct {
 }
 
 type Config struct {
-	Provider        string                     `json:"provider"`
-	Model           string                     `json:"model"`
-	Variant         string                     `json:"variant"`
-	DefaultProvider string                     `json:"default_provider"`
-	DefaultModel    string                     `json:"default_model"`
-	Providers       map[string]*Provider       `json:"providers"`
-	MCPServers      map[string]MCPServerConfig `json:"mcp_servers"`
-	Permissions     map[string]string          `json:"permissions,omitempty"`
-	Favorites       []FavoriteModel            `json:"favorites"`
-	DefaultAgentsMD string                     `json:"default_agents_md"`
-	Debug           bool                       `json:"debug,omitempty"`
-	LogFile         string                     `json:"log_file,omitempty"`
-	RequestTimeout  string                     `json:"request_timeout,omitempty"`
-	TurnTimeout     string                     `json:"turn_timeout,omitempty"`
-	BashTimeout     string                     `json:"bash_timeout,omitempty"`
-	MaxRetries      *int                       `json:"max_retries,omitempty"`
-	ContextLimit    int                        `json:"context_limit,omitempty"`
-	OutputLimit     int                        `json:"output_limit,omitempty"`
-	TokenBudget     int                        `json:"token_budget,omitempty"`
-	CostBudget      float64                    `json:"cost_budget,omitempty"`
+	Provider              string                     `json:"provider"`
+	Model                 string                     `json:"model"`
+	Variant               string                     `json:"variant"`
+	DefaultProvider       string                     `json:"default_provider"`
+	DefaultModel          string                     `json:"default_model"`
+	Providers             map[string]*Provider       `json:"providers"`
+	MCPServers            map[string]MCPServerConfig `json:"mcp_servers"`
+	Permissions           map[string]string          `json:"permissions,omitempty"`
+	Favorites             []FavoriteModel            `json:"favorites"`
+	DefaultAgentsMD       string                     `json:"default_agents_md"`
+	Debug                 bool                       `json:"debug,omitempty"`
+	LogFile               string                     `json:"log_file,omitempty"`
+	RequestTimeout        string                     `json:"request_timeout,omitempty"`
+	TurnTimeout           string                     `json:"turn_timeout,omitempty"`
+	BashTimeout           string                     `json:"bash_timeout,omitempty"`
+	MaxRetries            *int                       `json:"max_retries,omitempty"`
+	ContextLimit          int                        `json:"context_limit,omitempty"`
+	OutputLimit           int                        `json:"output_limit,omitempty"`
+	TokenBudget           int                        `json:"token_budget,omitempty"`
+	CostBudget            float64                    `json:"cost_budget,omitempty"`
+	DangerousBashPatterns []string                   `json:"dangerous_bash_patterns,omitempty"`
+	DangerousBashAction   string                     `json:"dangerous_bash_action,omitempty"`
 }
 
 type RuntimeConfig struct {
-	Provider       Provider
-	BaseURL        string
-	APIKey         string
-	Model          string
-	Variant        string
-	Debug          bool
-	LogFile        string
-	RequestTimeout time.Duration
-	TurnTimeout    time.Duration
-	BashTimeout    time.Duration
-	MaxRetries     int
-	ContextLimit   int
-	OutputLimit    int
-	ContextLocked  bool
-	OutputLocked   bool
-	Pricing        ModelPricing
-	TokenBudget    int
-	CostBudget     float64
+	Provider              Provider
+	BaseURL               string
+	APIKey                string
+	Model                 string
+	Variant               string
+	Debug                 bool
+	LogFile               string
+	RequestTimeout        time.Duration
+	TurnTimeout           time.Duration
+	BashTimeout           time.Duration
+	MaxRetries            int
+	ContextLimit          int
+	OutputLimit           int
+	ContextLocked         bool
+	OutputLocked          bool
+	Pricing               ModelPricing
+	TokenBudget           int
+	CostBudget            float64
+	DangerousBashPatterns []string
+	DangerousBashAction   string
 }
 
 type RuntimeOverrides struct {
@@ -177,6 +182,7 @@ func cloneConfig(cfg *Config) *Config {
 		cp.Permissions[k] = v
 	}
 	cp.Favorites = append([]FavoriteModel(nil), cfg.Favorites...)
+	cp.DangerousBashPatterns = append([]string(nil), cfg.DangerousBashPatterns...)
 	return &cp
 }
 
@@ -1104,6 +1110,24 @@ func (s *SessionStore) ResolveConfigWithOverrides(overrides RuntimeOverrides) (*
 	if overrides.ContextLimit < 0 || overrides.OutputLimit < 0 || overrides.TokenBudget < 0 || overrides.CostBudget < 0 {
 		return nil, fmt.Errorf("limit and budget overrides must be positive")
 	}
+	dangerousBashAction := strings.ToLower(strings.TrimSpace(cfg.DangerousBashAction))
+	if dangerousBashAction == "" {
+		dangerousBashAction = bashGuardAsk
+	}
+	if dangerousBashAction != bashGuardAsk && dangerousBashAction != bashGuardDeny && dangerousBashAction != bashGuardOff {
+		return nil, fmt.Errorf("invalid dangerous_bash_action %q: use ask, deny, or off", cfg.DangerousBashAction)
+	}
+	dangerousBashPatterns := make([]string, 0, len(cfg.DangerousBashPatterns))
+	for _, raw := range cfg.DangerousBashPatterns {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if _, err := regexp.Compile("(?i)" + raw); err != nil {
+			return nil, fmt.Errorf("invalid dangerous_bash_pattern %q: %w", raw, err)
+		}
+		dangerousBashPatterns = append(dangerousBashPatterns, raw)
+	}
 
 	var spec *ModelSpec
 	if found, ok, specErr := catalogModelSpec(s.db, p.Name, model); specErr != nil {
@@ -1189,24 +1213,26 @@ func (s *SessionStore) ResolveConfigWithOverrides(overrides RuntimeOverrides) (*
 		pricing = spec.Pricing
 	}
 	return &RuntimeConfig{
-		Provider:       *p,
-		BaseURL:        effectiveBaseURL(p, overrides.BaseURL),
-		APIKey:         key,
-		Model:          model,
-		Variant:        variant,
-		Debug:          cfg.Debug,
-		LogFile:        cfg.LogFile,
-		RequestTimeout: requestTimeout,
-		TurnTimeout:    turnTimeout,
-		BashTimeout:    bashTimeout,
-		MaxRetries:     maxRetries,
-		ContextLimit:   contextLimit,
-		OutputLimit:    outputLimit,
-		ContextLocked:  contextLocked,
-		OutputLocked:   outputLocked,
-		Pricing:        pricing,
-		TokenBudget:    tokenBudget,
-		CostBudget:     costBudget,
+		Provider:              *p,
+		BaseURL:               effectiveBaseURL(p, overrides.BaseURL),
+		APIKey:                key,
+		Model:                 model,
+		Variant:               variant,
+		Debug:                 cfg.Debug,
+		LogFile:               cfg.LogFile,
+		RequestTimeout:        requestTimeout,
+		TurnTimeout:           turnTimeout,
+		BashTimeout:           bashTimeout,
+		MaxRetries:            maxRetries,
+		ContextLimit:          contextLimit,
+		OutputLimit:           outputLimit,
+		ContextLocked:         contextLocked,
+		OutputLocked:          outputLocked,
+		Pricing:               pricing,
+		TokenBudget:           tokenBudget,
+		CostBudget:            costBudget,
+		DangerousBashPatterns: dangerousBashPatterns,
+		DangerousBashAction:   dangerousBashAction,
 	}, nil
 }
 

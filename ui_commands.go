@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -159,6 +160,22 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 		return tea.Quit
 	case "/exit":
 		return tea.Quit
+	case "/undo":
+		if m.agent == nil || m.agent.root == nil {
+			m.add("warn", "Workspace checkpoint is not available")
+			return nil
+		}
+		meta, err := m.agent.undoLastCheckpoint()
+		if err != nil {
+			if errors.Is(err, errNoCheckpoint) {
+				m.add("meta", "No checkpoint to undo")
+			} else {
+				m.add("warn", "Undo failed: "+err.Error())
+			}
+			return nil
+		}
+		m.add("meta", fmt.Sprintf("Restored checkpoint %s (turn %d, %d files)", meta.ID, meta.Turn, meta.Files))
+		return nil
 	case "/init":
 		m.blocks = nil
 		m.agent.history = []Message{m.agent.history[0]} // Keep system prompt

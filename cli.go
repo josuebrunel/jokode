@@ -23,6 +23,7 @@ const (
 	cmdModels
 	cmdSync
 	cmdPermissions
+	cmdUndo
 	cmdRun
 	cmdHelp
 )
@@ -69,7 +70,7 @@ func parseArgs(args []string) (cliOptions, error) {
 	rest := args
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		switch args[0] {
-		case "init", "sessions", "resume", "continue", "models", "sync", "sync-models", "permissions", "run", "help":
+		case "init", "sessions", "resume", "continue", "models", "sync", "sync-models", "permissions", "undo", "run", "help":
 			task = args[0]
 			if task == "sync-models" {
 				task = "sync"
@@ -220,6 +221,8 @@ func parseArgs(args []string) (cliOptions, error) {
 		}
 	case "permissions":
 		// parsed above
+	case "undo":
+		opts.command = cmdUndo
 	case "sync":
 		opts.command = cmdSync
 		if positional != "" {
@@ -353,7 +356,7 @@ func parseArgs(args []string) (cliOptions, error) {
 	}
 
 	switch opts.command {
-	case cmdInit, cmdSessions, cmdModels, cmdSync, cmdPermissions:
+	case cmdInit, cmdSessions, cmdModels, cmdSync, cmdPermissions, cmdUndo:
 		if opts.sessionID != "" || opts.continueLast || runFlagSet {
 			return opts, fmt.Errorf("command cannot be combined with resume, continue or run")
 		}
@@ -391,6 +394,7 @@ func printUsage(w io.Writer) {
 		{"sync [source]", "Sync catalog.json from a URL or local path into SQLite"},
 		{"permissions [list]", "List saved permission rules"},
 		{"permissions allow|deny|ask <tool[:target]>", "Save a permission rule"},
+		{"undo", "Restore the most recent workspace checkpoint"},
 		{"help", "Show this help"},
 	}
 	for _, c := range commands {

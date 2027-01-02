@@ -52,6 +52,7 @@ var slashCommands = []commandInfo{
 	{name: "/compact", desc: "Prune history now"},
 	{name: "/copy", desc: "Copy last response"},
 	{name: "/init", desc: "Initialize a new session"},
+	{name: "/undo", desc: "Restore last workspace checkpoint"},
 	{name: "/provider", desc: "List or switch providers"},
 	{name: "/models", desc: "Open model picker"},
 	{name: "/variant", desc: "Pick or set reasoning variant"},

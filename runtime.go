@@ -61,6 +61,10 @@ func prepareRuntime(store *SessionStore, overrides RuntimeOverrides) (*Agent, *o
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	bashGuard, err := newBashGuard(cfg.DangerousBashAction, cfg.DangerousBashPatterns)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	root, err := os.OpenRoot(".")
 	if err != nil {
 		return nil, nil, nil, err
@@ -89,6 +93,7 @@ func prepareRuntime(store *SessionStore, overrides RuntimeOverrides) (*Agent, *o
 		requestTimeout: cfg.RequestTimeout,
 		turnTimeout:    cfg.TurnTimeout,
 		bashTimeout:    cfg.BashTimeout,
+		bashGuard:      bashGuard,
 		maxRetries:     cfg.MaxRetries,
 	}
 	return agent, root, cfg, nil
@@ -455,6 +460,27 @@ func runHeadlessWithContext(parent context.Context, opts cliOptions, stdout, std
 		"cost_usd": costEstimate.Total, "context_used": contextUsed, "context_limit": agent.contextLimit,
 	})
 	return finalErr
+}
+
+func runUndo() error {
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	meta, err := undoLatestCheckpoint(root, cwd)
+	if errors.Is(err, errNoCheckpoint) {
+		return fmt.Errorf("no checkpoints to undo")
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Restored checkpoint %s (turn %d, %d files)\n", meta.ID, meta.Turn, meta.Files)
+	return nil
 }
 
 func runInit() error {

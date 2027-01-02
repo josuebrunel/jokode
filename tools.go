@@ -88,7 +88,7 @@ var tools = []any{
 				},
 			},
 		}, "edits"),
-	tool("grep", "Search project text files with a regular expression or literal string. Skips .git, vendor, node_modules, and gitignored files. Returns path:line: text matches with optional context lines.",
+	tool("grep", "Search project text files with a regular expression or literal string. Skips .git, .jokod, vendor, node_modules, and gitignored files. Returns path:line: text matches with optional context lines.",
 		map[string]any{
 			"pattern":     stringParam("Regular expression to search for (or literal text when literal is true)."),
 			"literal":     booleanParam("Treat pattern as a literal string instead of a regular expression. Defaults to false."),
@@ -103,7 +103,7 @@ var tools = []any{
 			"pattern":     stringParam("Glob pattern to match against project-relative paths."),
 			"max_results": integerParam("Maximum files to return (default 200, max 1000)."),
 		}, "pattern"),
-	tool("ls", "List a directory tree with optional depth. Skips .git, vendor, node_modules, and gitignored files. Paths in the listing are project-relative.",
+	tool("ls", "List a directory tree with optional depth. Skips .git, .jokod, vendor, node_modules, and gitignored files. Paths in the listing are project-relative.",
 		map[string]any{
 			"path":        stringParam("Directory relative to the project root. Defaults to ."),
 			"depth":       integerParam("Maximum directory depth to show (default 1, max 5)."),

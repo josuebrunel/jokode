@@ -25,6 +25,7 @@ const (
 
 var alwaysSkippedDirs = map[string]bool{
 	".git":         true,
+	".jokod":       true,
 	"vendor":       true,
 	"node_modules": true,
 }

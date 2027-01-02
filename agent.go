@@ -99,6 +99,7 @@ type Agent struct {
 	bashJobs            map[string]*bashJob
 	bashNextJob         int
 	approvalMu          sync.Mutex
+	bashGuard           *bashGuard
 	// toolRunner overrides local tool execution in tests.
 	toolRunner func(ctx context.Context, name string, args toolArgs) (string, error)
 	steerMu    sync.Mutex
@@ -654,21 +655,43 @@ func toolSummary(name string, args toolArgs) string {
 	return name + " " + detail
 }
 
-func (a *Agent) permissionAction(tool, target string) string {
+func (a *Agent) effectiveBashGuard() *bashGuard {
+	if a != nil && a.bashGuard != nil {
+		return a.bashGuard
+	}
+	return defaultBashGuard
+}
+
+// permissionDecision resolves the action for a tool call and the reason it was
+// chosen. Explicit CLI and saved permission rules always take precedence over
+// dangerous-command guardrails, which in turn take precedence over mode
+// defaults.
+func (a *Agent) permissionDecision(tool, target string) (string, string) {
 	if action, ok := permissions.Lookup(a.permissionOverrides, tool, target); ok {
-		return action
+		return action, "cli override"
 	}
 	if a.store != nil {
 		if action, ok := a.store.LookupPermissionRule(tool, target); ok {
-			return action
+			return action, "permission rule"
+		}
+	}
+	if tool == "bash" {
+		guard := a.effectiveBashGuard()
+		if _, matched := guard.match(target); matched {
+			return guard.action, "dangerous bash pattern"
 		}
 	}
 	// Build mode is autonomous by default; plan mode stays cautious and asks
 	// before running shell commands.
 	if !a.planMode && (tool == "write" || tool == "edit" || tool == "apply_patch" || tool == "bash") {
-		return permissions.Allow
+		return permissions.Allow, "build mode default"
 	}
-	return permissions.Ask
+	return permissions.Ask, "default"
+}
+
+func (a *Agent) permissionAction(tool, target string) string {
+	action, _ := a.permissionDecision(tool, target)
+	return action
 }
 
 // call runs one tool call, asking the user first if it can change things.
@@ -823,12 +846,17 @@ func (a *Agent) callWith(ctx context.Context, tc ToolCall, send func(tea.Msg)) s
 
 	// Tools that need approval (modify files)
 	needsApproval := name == "write" || name == "edit" || name == "apply_patch" || name == "bash"
+	decision, decisionReason := "allow", ""
 	if needsApproval {
-		switch a.permissionAction(name, target) {
+		decision, decisionReason = a.permissionDecision(name, target)
+		switch decision {
 		case "allow":
 			needsApproval = false
 		case "deny":
-			a.trace.Log("tool.denied", map[string]any{"name": name, "target": target, "reason": "permission rule"})
+			a.trace.Log("tool.denied", map[string]any{"name": name, "target": target, "reason": decisionReason})
+			if decisionReason == "dangerous bash pattern" {
+				return fmt.Sprintf("permission denied for %s: dangerous command pattern", name)
+			}
 			return fmt.Sprintf("permission denied for %s", name)
 		}
 	}
@@ -872,9 +900,12 @@ func (a *Agent) callWith(ctx context.Context, tc ToolCall, send func(tea.Msg)) s
 			}
 			detail = formatApplyPatchPreview(plan)
 		case "bash":
-			warning := "[Warning: bash can modify files outside the project]"
+			warning := "[Warning: bash is not sandboxed and can modify files outside the project]"
 			if a.planMode {
-				warning = "[Plan mode: bash is allowed with approval but can still modify files]"
+				warning = "[Plan mode: bash is not sandboxed and is allowed with approval, but it can still modify files]"
+			}
+			if decisionReason == "dangerous bash pattern" {
+				warning = "[Guardrail: dangerous bash command pattern matched] " + warning
 			}
 			detail = summary + "\n" + warning
 		}
@@ -986,6 +1017,9 @@ func (a *Agent) Run(ctx context.Context, prompt string, planMode bool) {
 			a.trace.Log("run.end", map[string]any{"turn": turn})
 			a.send(doneMsg{})
 			return
+		}
+		if a.shouldCreateCheckpoint(msg.ToolCalls) {
+			a.createTurnCheckpoint(turn)
 		}
 		results := a.callBatch(ctx, msg.ToolCalls)
 		for i, tc := range msg.ToolCalls {

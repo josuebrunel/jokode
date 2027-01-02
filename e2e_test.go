@@ -147,6 +147,7 @@ type e2eProject struct {
 
 func newE2EProject(t *testing.T, files map[string]string) *e2eProject {
 	t.Helper()
+	t.Setenv("HOME", t.TempDir())
 	dir := t.TempDir()
 	for name, content := range files {
 		path := filepath.Join(dir, name)

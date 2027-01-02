@@ -27,6 +27,8 @@ func main() {
 		runErr = runSyncModels(opts.syncSource)
 	case cmdPermissions:
 		runErr = runPermissions(opts)
+	case cmdUndo:
+		runErr = runUndo()
 	case cmdHelp:
 		printUsage(os.Stdout)
 	case cmdRun:

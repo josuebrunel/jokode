@@ -86,6 +86,7 @@ jokod sessions                # list saved sessions
 jokod resume <session-id>     # resume a session in the TUI
 jokod continue                # continue the most recent session
 jokod run "fix the tests"     # headless run; use --auto to approve tool calls
+jokod undo                    # restore the latest workspace checkpoint
 jokod sync                    # sync catalog.json from the repo into SQLite
 ```
 
@@ -103,6 +104,8 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 - **Atomic multi-file patch tool**: `apply_patch` applies multi-hunk edits across files after validating every hunk, rolls back on write failure, refuses in Plan mode, and shows a combined diff preview when approval is required
 - **Output filter**: Strips ANSI, collapses repeats, caps at 8K (head+tail), special handling for `go test`
 - **Parallel tool calls**: Consecutive read-only/idempotent calls (`read`, `grep`, `glob`, `ls`, `search`, `fetch`) from one model response run concurrently with a bounded pool of 4; state-changing calls stay ordered barriers, tool results and transcript events keep call order, interactive approvals are serialized, and cancellation stops in-flight calls
+- **Checkpoints & undo**: Before a turn runs state-changing tools, jokod snapshots the project's regular files under `~/.jokod/checkpoints`; restore the latest snapshot with `/undo` in the TUI or `jokod undo` (repeated undo walks back through older per-turn checkpoints)
+- **Bash guardrails**: High-risk bash patterns (`rm -rf`, `git push --force`, `git reset --hard`, `git clean -f`, `chmod 777`, pipe-to-shell, etc.) ask for approval by default in Build mode and can be set to `deny` or `off` via config; exact CLI and saved permission rules always take precedence
 - **Bash tool**: Configurable timeout (`bash_timeout`/`JOKOD_BASH_TIMEOUT`/`--bash-timeout`/per-call `timeout_seconds`), live tail streaming to the TUI status line and headless stderr (or NDJSON `tool_output` events), 64 KB capped capture, background jobs (`start`/`poll`/`kill`/`list`), process-group cancellation, and clear exit codes (124 on timeout, 130 on cancellation)
 - **Token accounting**: Input/cached/output tokens per turn and per session, plus context percent/window
 - **Model limits & cost estimates**: Context/output limits and pricing come from the active catalog model; per-turn and session costs include input, output, cache-read, and cache-write rates
@@ -118,7 +121,7 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 - **One-off CLI overrides**: `--provider`, `--model`, `--variant`, and `--base-url` for a single run without saving
 - **Model picker**: `/models` opens a searchable modal with Favorites pinned on top, provider labels, catalog display names, favorite/unfavorite with `Ctrl+F`, and a variant picker with `Ctrl+V`
 - **Model variants**: `/variant` opens a selectable variant popup (`default`, `low`, `medium`, `high`); `/variant <name>` sets one directly
-- **Slash commands**: `/clear`, `/compact`, `/copy`, `/init`, `/provider`, `/models`, `/variant`, `/exit`, `/quit`, `/sessions`, `/resume`, `/search`
+- **Slash commands**: `/clear`, `/compact`, `/copy`, `/init`, `/undo`, `/provider`, `/models`, `/variant`, `/exit`, `/quit`, `/sessions`, `/resume`, `/search`
 - **Clipboard**: Drag in the transcript to select and copy text; `/copy` copies the last assistant response
 - **Command autocomplete**: Type `/` to open the command menu; Up/Down navigate, Tab completes, Enter runs or asks for arguments
 - **Prompt history**: Up/Down in the prompt cycles through user messages from the current or resumed session and restores your draft
@@ -152,6 +155,7 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 | `y` / `a` / `n` | Quickly allow once, always allow, or deny a permission prompt |
 | `/clear` | Clear history |
 | `/compact` | Prune history now |
+| `/undo` | Restore the latest workspace checkpoint |
 | `/copy` | Copy the last assistant response to the clipboard |
 | `/init` | Initialize a new session |
 | `/provider [name]` | List or switch providers |
@@ -252,11 +256,13 @@ User settings and secrets live in `~/.jokod/config.json` with `0600` permissions
   "context_limit": 1050000,
   "output_limit": 128000,
   "token_budget": 250000,
-  "cost_budget": 5
+  "cost_budget": 5,
+  "dangerous_bash_action": "ask",
+  "dangerous_bash_patterns": []
 }
 ```
 
-`bash_timeout` sets how long foreground bash commands may run before their process group is killed (default 2m); a tool call can override it with `timeout_seconds`. `context_limit` and `output_limit` override catalog limits when set; leave them unset to use the active model's catalog values (falling back to 128K context when the catalog has no entry). `token_budget` and `cost_budget` cap session usage for a run: when exceeded, the agent stops before running more tools or turns and reports a clear `budget exceeded` message. Leave budgets at `0`/unset to disable them.
+`bash_timeout` sets how long foreground bash commands may run before their process group is killed (default 2m); a tool call can override it with `timeout_seconds`. `dangerous_bash_action` controls high-risk bash commands (`ask` by default, `deny` to block, or `off` to disable guardrails); `dangerous_bash_patterns`, when non-empty, replaces the built-in regex list. `context_limit` and `output_limit` override catalog limits when set; leave them unset to use the active model's catalog values (falling back to 128K context when the catalog has no entry). `token_budget` and `cost_budget` cap session usage for a run: when exceeded, the agent stops before running more tools or turns and reports a clear `budget exceeded` message. Leave budgets at `0`/unset to disable them.
 
 Default providers are seeded from the embedded catalog (`catalog.json`) on first run. Model lists are stored in `catalog_providers` / `catalog_models` in `~/.jokod/jokod.db`; legacy `models` arrays or custom providers in `config.json` are imported into the catalog tables on load. Built-in provider metadata is refreshed from the catalog while your API keys and enabled flags stay in `config.json`.
 
@@ -299,6 +305,16 @@ Build mode allows `write`, `edit`, `apply_patch`, and `bash` by default; Plan mo
 - In the TUI, the approval prompt shows selectable choices: `Allow once`, `Always allow`, and `Deny`. `Always allow` saves an `allow` rule for that exact tool/target.
 - Headless `jokod run` shows numbered choices (`1` allow once, `2` always allow, `3` deny) when approval is needed. `--auto` approves remaining asks, while explicit `deny` rules still block.
 - `--allow` and `--deny` override rules for one run without saving. Use `jokod permissions` to inspect saved rules or `jokod permissions allow|deny|ask <tool[:target]>` to change them. Exact `tool:target` rules take precedence over tool rules, and `*` is the global fallback.
+
+### Checkpoints, undo, and bash safety
+
+Before each model turn that may change files, jokod snapshots the project tree into `~/.jokod/checkpoints/<project-hash>/` (keeping the newest 20 checkpoints). Snapshots include regular files and directories, skipping `.git`, `.jokod`, `vendor`, `node_modules`, and symlinks. `/undo` in the TUI or `jokod undo` restores the latest snapshot, removes files created after it, and consumes that checkpoint so another undo walks back to the previous turn. Checkpoints are not a substitute for git history or backups and do not capture changes made outside the project root.
+
+Bash is **not sandboxed**: commands run as `/bin/bash -c` in the project root with your user's OS permissions and can read or modify files anywhere that user can, access the network, and start background processes. File tools (`read`, `write`, `edit`, `apply_patch`, `grep`, `glob`, `ls`) are confined to the project root with `os.Root`; bash escapes those boundaries. Dangerous-command guardrails are pattern-based best-effort prompts, not a security boundary; run untrusted code in a container or VM.
+
+- Built-in dangerous patterns cover recursive/forced `rm`, force-pushing or hard-resetting git, `git clean -f`, `chmod 777`, `dd if=`, `mkfs`, and piping `curl`/`wget` to a shell.
+- Configure `dangerous_bash_action` as `ask` (default), `deny`, or `off`, and optionally `dangerous_bash_patterns` with your own regex list (non-empty replaces the built-ins). Invalid patterns fail config resolution with a clear error.
+- Precedence is: per-run `--allow`/`--deny` overrides, then saved `permissions` rules, then dangerous-command guardrails, then mode defaults. An explicit `allow` rule or `--allow` lets a dangerous command run without the guardrail; explicit `deny` or `ask` always wins over the guardrail.
 
 ### API keys, env fallbacks and CLI overrides
 
@@ -388,6 +404,8 @@ jokode/
 ├── catalog.go           # Embedded catalog.json + SQLite catalog sync
 ├── cost.go              # Model limits/pricing, cost math, and budget caps
 ├── bash.go              # Bash timeout, streaming capture, background jobs
+├── checkpoint.go        # Per-turn workspace checkpoints and undo/restore
+├── guard.go             # Dangerous bash command patterns and guardrail actions
 ├── catalog.json         # Curated providers and recent models from opencode/models.dev
 ├── web.go / mcp.go      # Web tools and Model Context Protocol adapters
 ├── clipboard.go         # Bubble Tea clipboard/OSC 52 bridge
