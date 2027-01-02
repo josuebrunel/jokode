@@ -124,7 +124,7 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 - **Model picker**: `/models` opens a searchable modal with Favorites pinned on top, provider labels, catalog display names, favorite/unfavorite with `Ctrl+F`, and a variant picker with `Ctrl+V`
 - **Model variants**: `/variant` opens a selectable variant popup (`default`, `low`, `medium`, `high`); `/variant <name>` sets one directly
 - **Slash commands**: `/clear`, `/compact`, `/copy`, `/init`, `/undo`, `/provider`, `/models`, `/variant`, `/exit`, `/quit`, `/sessions`, `/resume`, `/search`
-- **Clipboard**: Drag in the transcript to select and copy text; `/copy` copies the last assistant response
+- **Clipboard**: Drag in the transcript to select and copy text; `/copy` copies the last assistant response; `Ctrl+V` in the prompt pastes text or reads an image from the system clipboard, saves it under `.jokod/images/`, and inserts the image path into the prompt
 - **Command autocomplete**: Type `/` to open the command menu; Up/Down navigate, Tab completes, Enter runs or asks for arguments
 - **Prompt history**: Up/Down in the prompt cycles through user messages from the current or resumed session and restores your draft
 - **Growing prompt**: The prompt expands with wrapped or multiline input up to the available terminal height so the whole draft stays visible
@@ -151,7 +151,7 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 | `Ctrl+F` | Favorite/unfavorite highlighted model (when picker is open) |
 | `Ctrl+V` | Open variant picker in the model picker (`default`, `low`, `medium`, `high`) |
 | `Ctrl+U` | Clear model search or API key input |
-| `Ctrl+V` | Paste into the API key prompt or model search |
+| `Ctrl+V` | Paste text or an image path into the prompt; or paste into the API key prompt or model search. Images are saved under `.jokod/images/` |
 | `Esc` | Close the model picker, cancel the API key prompt, or deny a permission prompt |
 | `Up` / `Down`, `Enter` | Select and confirm a permission choice |
 | `y` / `a` / `n` | Quickly allow once, always allow, or deny a permission prompt |

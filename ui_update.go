@@ -216,6 +216,23 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.listPicker.appendText(strings.ReplaceAll(clean(msg.Content), "\n", " "))
 			return m, nil
 		}
+	case imagePasteMsg:
+		if msg.err != nil {
+			m.notice = imagePasteFailure(msg.err)
+			m.render()
+			return m, nil
+		}
+		if msg.path != "" {
+			oldHeight := m.input.Height()
+			m.input.InsertString(msg.path)
+			m.input.MoveToEnd()
+			if m.input.Height() != oldHeight {
+				m.updateViewHeight()
+			}
+			m.notice = "Pasted image: " + msg.path
+			m.render()
+		}
+		return m, nil
 	case clipboardReadErrMsg:
 		if m.keyPrompt != nil {
 			m.keyPrompt.err = "Clipboard paste failed: " + msg.err.Error()
@@ -276,6 +293,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		matches := m.completions()
 		switch key := msg.String(); {
+		case key == "ctrl+v" || key == "super+v":
+			return m, pastePromptFromClipboard()
 		case key == "ctrl+c":
 			if m.cancel != nil {
 				m.cancel()
