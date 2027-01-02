@@ -88,6 +88,7 @@ func prepareRuntime(store *SessionStore, overrides RuntimeOverrides) (*Agent, *o
 		store:          store,
 		requestTimeout: cfg.RequestTimeout,
 		turnTimeout:    cfg.TurnTimeout,
+		bashTimeout:    cfg.BashTimeout,
 		maxRetries:     cfg.MaxRetries,
 	}
 	return agent, root, cfg, nil
@@ -144,6 +145,7 @@ func runTUI(opts cliOptions) error {
 	}
 	agent.permissionOverrides = opts.permissions
 	defer root.Close()
+	defer agent.stopBashJobs()
 
 	logger, closeLog, _, err := openTraceLogger("tui", opts, cfg, os.Stderr, agent.key)
 	if err != nil {
@@ -239,6 +241,7 @@ func runHeadlessWithContext(parent context.Context, opts cliOptions, stdout, std
 		agent.maxTurns = opts.maxTurns
 	}
 	defer root.Close()
+	defer agent.stopBashJobs()
 
 	logger, closeLog, _, err := openTraceLogger("headless", opts, cfg, stderr, agent.key)
 	if err != nil {
@@ -308,6 +311,12 @@ func runHeadlessWithContext(parent context.Context, opts cliOptions, stdout, std
 		case toolStartMsg:
 			if emitter != nil {
 				emitter.emit("tool_start", map[string]any{"name": m.name, "detail": m.detail})
+			}
+		case toolOutputMsg:
+			if emitter != nil {
+				emitter.emit("tool_output", map[string]any{"name": m.name, "line": m.line})
+			} else {
+				fmt.Fprintf(stderr, "[%s] %s\n", m.name, m.line)
 			}
 		case toolEndMsg:
 			if emitter != nil {

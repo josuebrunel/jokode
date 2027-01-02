@@ -108,6 +108,7 @@ func parseArgs(args []string) (cliOptions, error) {
 	fs.StringVar(&opts.runMode, "mode", "", "run mode: plan or build")
 	fs.IntVar(&opts.maxTurns, "max-turns", 0, "maximum model turns during run")
 	fs.DurationVar(&opts.timeout, "timeout", 0, "overall timeout for run")
+	fs.DurationVar(&opts.overrides.BashTimeout, "bash-timeout", 0, "timeout for bash commands (e.g. 2m)")
 	fs.StringVar(&opts.promptFile, "prompt-file", "", "read run prompt from a file")
 	fs.StringVar(&opts.promptFile, "f", "", "read run prompt from a file")
 	fs.BoolVar(&opts.stdinPrompt, "stdin", false, "read run prompt from stdin")
@@ -298,6 +299,9 @@ func parseArgs(args []string) (cliOptions, error) {
 	if opts.overrides.CostBudget < 0 {
 		return opts, fmt.Errorf("cost-budget must be positive")
 	}
+	if opts.overrides.BashTimeout < 0 {
+		return opts, fmt.Errorf("bash-timeout must be positive")
+	}
 	if opts.promptFile != "" && opts.stdinPrompt {
 		return opts, fmt.Errorf("prompt-file and stdin cannot be combined")
 	}
@@ -408,6 +412,7 @@ func printUsage(w io.Writer) {
 		{"--mode plan|build", "Headless run mode (default build)"},
 		{"--max-turns <n>", "Maximum model turns during headless run (default 25)"},
 		{"--timeout <duration>", "Overall timeout for headless run (e.g. 30s, 5m)"},
+		{"--bash-timeout <duration>", "Timeout for bash commands (default 2m)"},
 		{"--prompt-file, -f <path>", "Read headless run prompt from a file"},
 		{"--stdin", "Read headless run prompt from stdin"},
 		{"--debug, --verbose", "Write structured, redacted debug logs"},

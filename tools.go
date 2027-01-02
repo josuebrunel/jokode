@@ -4,33 +4,32 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
-	"time"
-
-	"github.com/josuebrunel/jokod/internal/output"
 )
 
 // ---------------------------------------------------------------- tools
 
 type toolArgs struct {
-	Command    string      `json:"command,omitempty"`
-	Path       string      `json:"path,omitempty"`
-	Content    string      `json:"content,omitempty"`
-	Old        string      `json:"old,omitempty"`
-	New        string      `json:"new,omitempty"`
-	Query      string      `json:"query,omitempty"`
-	URL        string      `json:"url,omitempty"`
-	Offset     int         `json:"offset,omitempty"`
-	Limit      int         `json:"limit,omitempty"`
-	Pattern    string      `json:"pattern,omitempty"`
-	Literal    bool        `json:"literal,omitempty"`
-	Include    string      `json:"include,omitempty"`
-	Exclude    string      `json:"exclude,omitempty"`
-	Context    int         `json:"context,omitempty"`
-	MaxResults int         `json:"max_results,omitempty"`
-	Depth      int         `json:"depth,omitempty"`
-	Edits      []patchEdit `json:"edits,omitempty"`
+	Command        string      `json:"command,omitempty"`
+	Path           string      `json:"path,omitempty"`
+	Content        string      `json:"content,omitempty"`
+	Old            string      `json:"old,omitempty"`
+	New            string      `json:"new,omitempty"`
+	Query          string      `json:"query,omitempty"`
+	URL            string      `json:"url,omitempty"`
+	Offset         int         `json:"offset,omitempty"`
+	Limit          int         `json:"limit,omitempty"`
+	Pattern        string      `json:"pattern,omitempty"`
+	Literal        bool        `json:"literal,omitempty"`
+	Include        string      `json:"include,omitempty"`
+	Exclude        string      `json:"exclude,omitempty"`
+	Context        int         `json:"context,omitempty"`
+	MaxResults     int         `json:"max_results,omitempty"`
+	Depth          int         `json:"depth,omitempty"`
+	Edits          []patchEdit `json:"edits,omitempty"`
+	Action         string      `json:"action,omitempty"`
+	JobID          string      `json:"job_id,omitempty"`
+	TimeoutSeconds int         `json:"timeout_seconds,omitempty"`
 }
 
 func stringParam(desc string) map[string]any {
@@ -110,9 +109,12 @@ var tools = []any{
 			"depth":       integerParam("Maximum directory depth to show (default 1, max 5)."),
 			"max_results": integerParam("Maximum entries to return (default 200, max 1000)."),
 		}),
-	tool("bash", "Run a shell command in the project root.",
+	tool("bash", "Run a shell command in the project root. Use action start to launch a long-running command in the background, then poll, kill, or list background jobs by job_id. timeout_seconds overrides the bash timeout for this call.",
 		map[string]any{
-			"command": stringParam("Shell command to execute with bash."),
+			"command":         stringParam("Shell command to execute with bash. Required for action run (default) and action start."),
+			"action":          map[string]any{"type": "string", "description": "run (default), start (background), poll, kill, or list.", "enum": []any{"run", "start", "poll", "kill", "list"}},
+			"job_id":          stringParam("Background job id (for example job-1) for poll or kill."),
+			"timeout_seconds": integerParam("Optional per-call timeout in seconds for foreground commands (or background job timeout)."),
 		}, "command"),
 	tool("search", "Search the web (DuckDuckGo). Returns up to 5 results with title, URL, snippet.",
 		map[string]any{
@@ -183,26 +185,6 @@ func runTool(ctx context.Context, root *os.Root, name string, a toolArgs, planMo
 		return runGlob(root, a)
 	case "ls":
 		return runLS(root, a)
-	case "bash":
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, "bash", "-c", a.Command)
-		cmd.Dir = root.Name()
-		// Kill the whole process group on cancel, not just bash.
-		configureProcessGroup(cmd)
-		cmd.WaitDelay = 2 * time.Second
-		out, err := cmd.CombinedOutput()
-		exitCode := 0
-		if err != nil {
-			if ee, ok := err.(*exec.ExitError); ok {
-				exitCode = ee.ExitCode()
-			} else {
-				exitCode = 1
-			}
-		}
-		filtered, _ := output.FilterOutput(a.Command, string(out), exitCode)
-		output.EnsureGitignore()
-		return filtered, err
 	case "search", "fetch":
 		return runWebTool(ctx, name, a)
 	}

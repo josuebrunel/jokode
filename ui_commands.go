@@ -70,7 +70,7 @@ func (m *model) submit() tea.Cmd {
 	m.view.GotoBottom()
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel, m.started, m.chars, m.runOutput, m.runCost = cancel, time.Now(), 0, 0, 0
-	m.phase, m.toolAction, m.toolDetail = phaseWaiting, "", ""
+	m.phase, m.toolAction, m.toolDetail, m.toolTail = phaseWaiting, "", "", ""
 	m.run++
 	agent := func() tea.Msg { m.agent.Run(ctx, fullPrompt, planMode); return nil }
 	return tea.Batch(agent, m.tick())

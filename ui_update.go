@@ -50,14 +50,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case phaseMsg:
 		m.phase = msg.phase
 		if msg.phase != phaseTool {
-			m.toolAction, m.toolDetail = "", ""
+			m.toolAction, m.toolDetail, m.toolTail = "", "", ""
 		}
 		m.updateViewHeight()
 		return m, nil
 	case toolMsg:
 		m.phase = phaseTool
 		m.toolAction = toolStatusAction(string(msg))
-		m.toolDetail = ""
+		m.toolDetail, m.toolTail = "", ""
 		m.finalizeThought()
 		m.add("tool", string(msg))
 		return m, nil
@@ -71,9 +71,19 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.toolDetail = ""
 		}
+		m.toolTail = ""
 		m.updateViewHeight()
 		return m, nil
+	case toolOutputMsg:
+		m.phase = phaseTool
+		if msg.name == "bash" {
+			m.toolTail = msg.line
+			m.updateViewHeight()
+		}
+		return m, nil
 	case toolEndMsg:
+		m.toolTail = ""
+		m.updateViewHeight()
 		return m, nil
 	case thoughtMsg:
 		m.phase = phaseThinking
@@ -128,7 +138,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.finalizeThought()
 		m.cancel()
 		m.cancel, m.pending = nil, nil
-		m.toolDetail = ""
+		m.toolDetail, m.toolTail = "", ""
 		if msg.err != nil {
 			m.add("warn", "error: "+msg.err.Error())
 		}

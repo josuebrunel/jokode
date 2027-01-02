@@ -79,6 +79,7 @@ type Config struct {
 	LogFile         string                     `json:"log_file,omitempty"`
 	RequestTimeout  string                     `json:"request_timeout,omitempty"`
 	TurnTimeout     string                     `json:"turn_timeout,omitempty"`
+	BashTimeout     string                     `json:"bash_timeout,omitempty"`
 	MaxRetries      *int                       `json:"max_retries,omitempty"`
 	ContextLimit    int                        `json:"context_limit,omitempty"`
 	OutputLimit     int                        `json:"output_limit,omitempty"`
@@ -96,6 +97,7 @@ type RuntimeConfig struct {
 	LogFile        string
 	RequestTimeout time.Duration
 	TurnTimeout    time.Duration
+	BashTimeout    time.Duration
 	MaxRetries     int
 	ContextLimit   int
 	OutputLimit    int
@@ -115,6 +117,7 @@ type RuntimeOverrides struct {
 	OutputLimit  int
 	TokenBudget  int
 	CostBudget   float64
+	BashTimeout  time.Duration
 }
 
 func jokodDir() (string, error) {
@@ -1059,6 +1062,20 @@ func (s *SessionStore) ResolveConfigWithOverrides(overrides RuntimeOverrides) (*
 		}
 		turnTimeout = d
 	}
+	bashTimeout := defaultBashTimeout
+	if raw := firstNonEmpty(strings.TrimSpace(cfg.BashTimeout), strings.TrimSpace(os.Getenv("JOKOD_BASH_TIMEOUT"))); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("invalid bash_timeout %q: use a positive Go duration such as 2m", raw)
+		}
+		bashTimeout = d
+	}
+	if overrides.BashTimeout < 0 {
+		return nil, fmt.Errorf("invalid bash-timeout: must be positive")
+	}
+	if overrides.BashTimeout > 0 {
+		bashTimeout = overrides.BashTimeout
+	}
 	maxRetries := defaultMaxRetries
 	if cfg.MaxRetries != nil {
 		if *cfg.MaxRetries < 0 {
@@ -1181,6 +1198,7 @@ func (s *SessionStore) ResolveConfigWithOverrides(overrides RuntimeOverrides) (*
 		LogFile:        cfg.LogFile,
 		RequestTimeout: requestTimeout,
 		TurnTimeout:    turnTimeout,
+		BashTimeout:    bashTimeout,
 		MaxRetries:     maxRetries,
 		ContextLimit:   contextLimit,
 		OutputLimit:    outputLimit,

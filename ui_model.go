@@ -76,6 +76,7 @@ type model struct {
 	phase         string             // current run activity for the status line
 	toolAction    string             // status text for the active tool call
 	toolDetail    string             // active shell command shown under the status line
+	toolTail      string             // latest streamed output line for the active shell command
 	modelName     string             // display name of the active model
 	runOutput     int                // output tokens accumulated this run
 	runCost       float64            // estimated cost accumulated this run
@@ -379,6 +380,9 @@ func (m *model) updateViewHeight() {
 	extra := 0
 	if m.statusDetail() != "" {
 		extra = 1
+		if m.toolTail != "" {
+			extra = 2
+		}
 	}
 	if promptExtra := m.input.Height() - 2; promptExtra > 0 {
 		extra += promptExtra

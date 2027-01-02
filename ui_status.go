@@ -19,6 +19,9 @@ func (m *model) waiting() string {
 				int(time.Since(m.started).Seconds()), kilo(m.chars/4)))
 		if detail := m.statusDetail(); detail != "" {
 			line += "\n" + muted.Render("$ "+short(detail, max(m.mainW()-2, 10)))
+			if m.toolTail != "" {
+				line += "\n" + muted.Render("  ↳ "+short(m.toolTail, max(m.mainW()-4, 10)))
+			}
 		}
 		return line
 	case m.notice != "":

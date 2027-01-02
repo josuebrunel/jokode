@@ -45,6 +45,7 @@ type (
 	deltaMsg        string
 	thoughtDeltaMsg string
 	toolMsg         string
+	toolOutputMsg   struct{ name, line string }
 	toolStartMsg    struct{ name, detail string }
 	toolEndMsg      struct {
 		name, target string
@@ -82,6 +83,7 @@ type Agent struct {
 	outputLocked        bool
 	requestTimeout      time.Duration
 	turnTimeout         time.Duration
+	bashTimeout         time.Duration
 	maxRetries          int
 	retryBase           time.Duration
 	maxTurns            int
@@ -92,6 +94,9 @@ type Agent struct {
 	store               *SessionStore
 	trace               *trace.Logger
 	permissionOverrides map[string]string
+	bashJobsMu          sync.Mutex
+	bashJobs            map[string]*bashJob
+	bashNextJob         int
 	steerMu             sync.Mutex
 	steerQueue          []Message
 	sessionID           string
@@ -609,7 +614,14 @@ func (a *Agent) streamAttempt(ctx context.Context, attempt int) (Message, bool, 
 func toolPermissionTarget(name string, args toolArgs) string {
 	switch name {
 	case "bash":
-		return args.Command
+		action := strings.ToLower(strings.TrimSpace(args.Action))
+		if action == "" || action == "run" || action == "start" {
+			return args.Command
+		}
+		if args.JobID != "" {
+			return action + " " + args.JobID
+		}
+		return action
 	case "search":
 		return args.Query
 	case "fetch":
@@ -660,6 +672,10 @@ func (a *Agent) permissionAction(tool, target string) string {
 func toolExitCode(err error) int {
 	if err == nil {
 		return 0
+	}
+	var coder interface{ ExitCode() int }
+	if errors.As(err, &coder) {
+		return coder.ExitCode()
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
@@ -764,7 +780,13 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 	a.send(toolStartMsg{name: name, detail: detail})
 	toolStarted := time.Now()
 	a.trace.Log("tool.start", map[string]any{"name": name, "target": target})
-	out, err := runTool(ctx, a.root, name, args, a.planMode)
+	var out string
+	var err error
+	if name == "bash" {
+		out, err = a.runBash(ctx, args)
+	} else {
+		out, err = runTool(ctx, a.root, name, args, a.planMode)
+	}
 	toolEntry := map[string]any{
 		"name": name, "target": target,
 		"duration_ms":  time.Since(toolStarted).Milliseconds(),
