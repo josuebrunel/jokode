@@ -11,7 +11,7 @@ libraries, so assume some API calls and the layout may be wrong.
 - Prefer the standard library. Ask before adding a dependency.
 - Keep file tools confined with `os.Root`. Build mode is autonomous by default; plan mode refuses write/edit and asks before bash. Explicit permission rules can still require approval or deny tools.
 - What the approval prompt shows must be exactly what runs.
-- Keep passing `reasoning_content` back to the API.
+- Do not resend prior `reasoning_content` or inline `<thought>` blocks to the API; keep them for local display and persistence only.
 - Split files only when it helps reading. Keep the code under about 1,500 lines, tests excluded.
 
 ## Work in this order, one commit per step
