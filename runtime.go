@@ -19,6 +19,13 @@ func newAgentSessionID() string {
 	return fmt.Sprintf("%d", time.Now().UnixNano())
 }
 
+func errorString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
 func resolveSession(store *SessionStore, sessionID string, continueLast bool) (*Session, error) {
 	if sessionID != "" {
 		return store.LoadSession(sessionID)
@@ -46,14 +53,14 @@ func applySessionToAgent(agent *Agent, session *Session) {
 	agent.sessionOutputTokens = session.OutputTokens
 }
 
-func prepareRuntime(store *SessionStore, overrides RuntimeOverrides) (*Agent, *os.Root, error) {
+func prepareRuntime(store *SessionStore, overrides RuntimeOverrides) (*Agent, *os.Root, *RuntimeConfig, error) {
 	cfg, err := store.ResolveConfigWithOverrides(overrides)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	root, err := os.OpenRoot(".")
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	limit, _ := strconv.Atoi(os.Getenv("CONTEXT"))
 	if limit <= 0 {
@@ -75,7 +82,7 @@ func prepareRuntime(store *SessionStore, overrides RuntimeOverrides) (*Agent, *o
 		history:      []Message{{Role: "system", Content: systemPrompt}},
 		store:        store,
 	}
-	return agent, root, nil
+	return agent, root, cfg, nil
 }
 
 func sessionHasExchange(history []Message) bool {
@@ -123,12 +130,23 @@ func runTUI(opts cliOptions) error {
 	if err != nil {
 		return err
 	}
-	agent, root, err := prepareRuntime(store, opts.overrides)
+	agent, root, cfg, err := prepareRuntime(store, opts.overrides)
 	if err != nil {
 		return err
 	}
 	agent.permissionOverrides = opts.permissions
 	defer root.Close()
+
+	logger, closeLog, _, err := openTraceLogger("tui", opts, cfg, os.Stderr, agent.key)
+	if err != nil {
+		return err
+	}
+	defer closeLog()
+	agent.trace = logger
+	agent.trace.Log("run.start", map[string]any{
+		"mode": "tui", "provider": agent.provider, "model": agent.model,
+		"session_id": opts.sessionID, "continue": opts.continueLast,
+	})
 
 	agent.sessionID = newAgentSessionID()
 	m := newModel(agent)
@@ -140,6 +158,7 @@ func runTUI(opts cliOptions) error {
 	p := tea.NewProgram(m)
 	agent.send = p.Send
 	_, err = p.Run()
+	agent.trace.Log("run.end", map[string]any{"mode": "tui", "session_id": agent.sessionID, "error": errorString(err)})
 
 	if saveErr := saveAgentSession(store, agent); saveErr != nil && err == nil {
 		err = saveErr
@@ -158,17 +177,28 @@ func runHeadless(opts cliOptions, stdout, stderr io.Writer, stdin io.Reader) err
 	if err != nil {
 		return err
 	}
-	agent, root, err := prepareRuntime(store, opts.overrides)
+	agent, root, cfg, err := prepareRuntime(store, opts.overrides)
 	if err != nil {
 		return err
 	}
 	agent.permissionOverrides = opts.permissions
 	defer root.Close()
 
+	logger, closeLog, _, err := openTraceLogger("headless", opts, cfg, stderr, agent.key)
+	if err != nil {
+		return err
+	}
+	defer closeLog()
+	agent.trace = logger
+
 	agent.sessionID = newAgentSessionID()
 	if resumed != nil {
 		applySessionToAgent(agent, resumed)
 	}
+	agent.trace.Log("run.start", map[string]any{
+		"mode": "headless", "provider": agent.provider, "model": agent.model,
+		"session_id": agent.sessionID, "resumed": resumed != nil, "auto": opts.autoApprove,
+	})
 	if agent.title == "" {
 		agent.title = clean(opts.runMessage)
 	}
@@ -200,6 +230,7 @@ func runHeadless(opts cliOptions, stdout, stderr io.Writer, stdin io.Reader) err
 
 	agent.Run(context.Background(), opts.runMessage, false)
 	fmt.Fprintln(stdout)
+	agent.trace.Log("run.end", map[string]any{"mode": "headless", "session_id": agent.sessionID, "error": errorString(runErr)})
 	saveErr := saveAgentSession(store, agent)
 	if runErr != nil {
 		return runErr

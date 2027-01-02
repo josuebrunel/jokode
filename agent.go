@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/josuebrunel/jokod/internal/diff"
 	"github.com/josuebrunel/jokod/internal/permissions"
 	"github.com/josuebrunel/jokod/internal/reasoning"
+	"github.com/josuebrunel/jokod/internal/trace"
 )
 
 // ---------------------------------------------------------------- agent loop
@@ -60,6 +62,7 @@ type Agent struct {
 	contextLimit        int // max tokens for context window
 	planMode            bool
 	store               *SessionStore
+	trace               *trace.Logger
 	permissionOverrides map[string]string
 	steerMu             sync.Mutex
 	steerQueue          []Message
@@ -115,9 +118,21 @@ func (a *Agent) saveProgress() {
 	if a.store == nil || a.sessionID == "" {
 		return
 	}
-	if err := saveAgentSession(a.store, a); err != nil && a.send != nil {
-		a.send(warnMsg("Failed to save session progress: " + err.Error()))
+	if err := saveAgentSession(a.store, a); err != nil {
+		a.trace.Log("session.save.failed", map[string]any{
+			"session_id": a.sessionID, "error": err.Error(),
+		})
+		if a.send != nil {
+			a.send(warnMsg("Failed to save session progress: " + err.Error()))
+		}
+		return
 	}
+	a.trace.Log("session.save", map[string]any{
+		"session_id":    a.sessionID,
+		"messages":      len(a.history),
+		"prompt_tokens": a.sessionPromptTokens,
+		"output_tokens": a.sessionOutputTokens,
+	})
 }
 
 // requestHistory returns a copy of the conversation for the provider with
@@ -142,6 +157,7 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 	if a.send != nil {
 		a.send(phaseMsg{phase: phaseWaiting})
 	}
+	started := time.Now()
 	payload := map[string]any{
 		"model": a.model, "messages": a.requestHistory(), "tools": tools, "stream": true,
 		"stream_options": map[string]bool{"include_usage": true},
@@ -153,9 +169,26 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 	if err != nil {
 		return msg, err
 	}
+	a.trace.Log("request.start", map[string]any{
+		"provider": a.provider, "model": a.model, "url": a.baseURL + "/chat/completions",
+		"messages": len(a.history), "tools": len(tools), "effort": a.effort,
+		"payload": string(body),
+	})
+	fail := func(err error, fields map[string]any) (Message, error) {
+		entry := map[string]any{
+			"provider": a.provider, "model": a.model,
+			"duration_ms": time.Since(started).Milliseconds(),
+			"error":       err.Error(),
+		}
+		for k, v := range fields {
+			entry[k] = v
+		}
+		a.trace.Log("request.error", entry)
+		return msg, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.baseURL+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
-		return msg, err
+		return fail(err, nil)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if a.key != "" {
@@ -163,15 +196,17 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return msg, err
+		return fail(err, nil)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 2000))
-		return msg, fmt.Errorf("%s: %s", res.Status, b)
+		err := fmt.Errorf("%s: %s", res.Status, b)
+		return fail(err, map[string]any{"status_code": res.StatusCode, "response": string(b)})
 	}
 
 	finished := false
+	finishReason := ""
 	var usage usageMsg
 	hasUsage := false
 	parser := &reasoning.Parser{}
@@ -230,10 +265,10 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 			} `json:"choices"`
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			return msg, fmt.Errorf("bad chunk: %w", err)
+			return fail(fmt.Errorf("bad chunk: %w", err), map[string]any{"chunk": data})
 		}
 		if chunk.Error != nil {
-			return msg, errors.New(chunk.Error.Message)
+			return fail(errors.New(chunk.Error.Message), nil)
 		}
 		if u := chunk.Usage; u != nil {
 			outputTokens := u.Completion
@@ -257,6 +292,7 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 		c := chunk.Choices[0]
 		if c.FinishReason != "" {
 			finished = true
+			finishReason = c.FinishReason
 		}
 		if c.Delta.Reasoning != "" {
 			if msg.Reasoning == "" {
@@ -272,7 +308,7 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 		// Tool calls arrive in fragments, keyed by index.
 		for _, t := range c.Delta.ToolCalls {
 			if t.Index < 0 || t.Index > 63 {
-				return msg, fmt.Errorf("bad tool call index %d", t.Index)
+				return fail(fmt.Errorf("bad tool call index %d", t.Index), nil)
 			}
 			for len(msg.ToolCalls) <= t.Index {
 				msg.ToolCalls = append(msg.ToolCalls, ToolCall{Type: "function"})
@@ -287,10 +323,10 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 	}
 	emitSegments(parser.Flush())
 	if err := sc.Err(); err != nil {
-		return msg, err
+		return fail(err, nil)
 	}
 	if !finished {
-		return msg, errors.New("stream ended early")
+		return fail(errors.New("stream ended early"), nil)
 	}
 	if hasUsage {
 		a.sessionPromptTokens += usage.prompt
@@ -301,6 +337,14 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 		msg.OutputTokens = usage.output
 		a.send(usage)
 	}
+	a.trace.Log("request.end", map[string]any{
+		"provider": a.provider, "model": a.model,
+		"duration_ms": time.Since(started).Milliseconds(),
+		"status_code": res.StatusCode, "finish_reason": finishReason,
+		"prompt_tokens": usage.prompt, "cached_tokens": usage.cached, "output_tokens": usage.output,
+		"tool_calls": len(msg.ToolCalls), "response_chars": len(msg.Content),
+		"reasoning_chars": len(msg.Reasoning),
+	})
 	return msg, nil
 }
 
@@ -346,30 +390,45 @@ func (a *Agent) permissionAction(tool, target string) string {
 
 // call runs one tool call, asking the user first if it can change things.
 // It always returns a result: the API rejects a tool call with no reply.
+func toolExitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode()
+	}
+	return 1
+}
+
 func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 	if ctx.Err() != nil {
+		a.trace.Log("tool.cancelled", map[string]any{"name": tc.Function.Name})
 		return "cancelled by user"
 	}
 	name := tc.Function.Name
 	var args toolArgs
 	if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
+		a.trace.Log("tool.invalid", map[string]any{"name": name, "error": err.Error()})
 		return "invalid arguments: " + err.Error()
 	}
 	summary := toolSummary(name, args)
 	a.send(toolMsg(summary))
+	target := toolPermissionTarget(name, args)
 
 	if a.planMode && (name == "write" || name == "edit") {
+		a.trace.Log("tool.denied", map[string]any{"name": name, "target": target, "reason": "plan mode"})
 		return fmt.Sprintf("error: %s not allowed in plan mode", name)
 	}
 
 	// Tools that need approval (modify files)
-	target := toolPermissionTarget(name, args)
 	needsApproval := name == "write" || name == "edit" || name == "bash"
 	if needsApproval {
 		switch a.permissionAction(name, target) {
 		case "allow":
 			needsApproval = false
 		case "deny":
+			a.trace.Log("tool.denied", map[string]any{"name": name, "target": target, "reason": "permission rule"})
 			return fmt.Sprintf("permission denied for %s", name)
 		}
 	}
@@ -430,10 +489,23 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 		detail = args.Command
 	}
 	a.send(toolStartMsg{name: name, detail: detail})
+	toolStarted := time.Now()
+	a.trace.Log("tool.start", map[string]any{"name": name, "target": target})
 	out, err := runTool(ctx, a.root, name, args, a.planMode)
-	if err != nil {
-		out += "\nerror: " + err.Error()
+	toolEntry := map[string]any{
+		"name": name, "target": target,
+		"duration_ms":  time.Since(toolStarted).Milliseconds(),
+		"exit":         toolExitCode(err),
+		"output_chars": len(out),
 	}
+	if err != nil {
+		toolEntry["status"] = "error"
+		toolEntry["error"] = err.Error()
+		out += "\nerror: " + err.Error()
+	} else {
+		toolEntry["status"] = "ok"
+	}
+	a.trace.Log("tool.end", toolEntry)
 	return truncate(out)
 }
 
@@ -441,13 +513,18 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 func (a *Agent) Run(ctx context.Context, prompt string, planMode bool) {
 	a.planMode = planMode
 	a.history = append(a.history, Message{Role: "user", Content: prompt})
-	for range 25 { // hard cap on turns
+	a.trace.Log("run.start", map[string]any{
+		"provider": a.provider, "model": a.model, "plan_mode": planMode,
+		"session_id": a.sessionID, "history_messages": len(a.history),
+	})
+	for turn := 1; turn <= 25; turn++ { // hard cap on turns
 		if steered := a.takeSteering(); len(steered) > 0 {
 			a.history = append(a.history, steered...)
 			a.send(steerAppliedMsg{count: len(steered)})
 		}
 		msg, err := a.stream(ctx)
 		if err != nil {
+			a.trace.Log("run.end", map[string]any{"turn": turn, "error": err.Error()})
 			a.send(doneMsg{err})
 			return
 		}
@@ -457,6 +534,7 @@ func (a *Agent) Run(ctx context.Context, prompt string, planMode bool) {
 			if a.hasSteering() {
 				continue
 			}
+			a.trace.Log("run.end", map[string]any{"turn": turn})
 			a.send(doneMsg{})
 			return
 		}
@@ -467,6 +545,7 @@ func (a *Agent) Run(ctx context.Context, prompt string, planMode bool) {
 		a.pruneHistory()
 		a.saveProgress()
 	}
+	a.trace.Log("run.end", map[string]any{"turn": 25, "error": "stopped after 25 turns"})
 	a.send(doneMsg{errors.New("stopped after 25 turns")})
 }
 
@@ -483,6 +562,7 @@ func (a *Agent) pruneHistory() {
 	if estimatedTokens <= threshold {
 		return
 	}
+	beforeTokens := estimatedTokens
 
 	// Phase 1: Stub old tool results (keep system prompt and recent turns intact)
 	// Find tool messages that are not in the last 3 tool-result pairs
@@ -503,6 +583,10 @@ func (a *Agent) pruneHistory() {
 			}
 		}
 		estimatedTokens = a.estimateHistoryTokens()
+		a.trace.Log("compaction.stub", map[string]any{
+			"stubbed": stubCount, "tokens_before": beforeTokens,
+			"tokens_after": estimatedTokens, "threshold": threshold,
+		})
 		if estimatedTokens <= threshold {
 			return
 		}
@@ -557,6 +641,12 @@ func (a *Agent) pruneHistory() {
 			newHistory = append(newHistory, a.history[i])
 		}
 		a.history = newHistory
+		a.trace.Log("compaction.summarize", map[string]any{
+			"summarized_turns": summarizeCount,
+			"tokens_before":    beforeTokens,
+			"tokens_after":     a.estimateHistoryTokens(),
+			"threshold":        threshold,
+		})
 	}
 }
 

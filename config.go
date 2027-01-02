@@ -73,6 +73,8 @@ type Config struct {
 	Permissions     map[string]string          `json:"permissions,omitempty"`
 	Favorites       []FavoriteModel            `json:"favorites"`
 	DefaultAgentsMD string                     `json:"default_agents_md"`
+	Debug           bool                       `json:"debug,omitempty"`
+	LogFile         string                     `json:"log_file,omitempty"`
 }
 
 type RuntimeConfig struct {
@@ -81,6 +83,8 @@ type RuntimeConfig struct {
 	APIKey   string
 	Model    string
 	Variant  string
+	Debug    bool
+	LogFile  string
 }
 
 type RuntimeOverrides struct {
@@ -1022,5 +1026,7 @@ func (s *SessionStore) ResolveConfigWithOverrides(overrides RuntimeOverrides) (*
 		APIKey:   key,
 		Model:    model,
 		Variant:  variant,
+		Debug:    cfg.Debug,
+		LogFile:  cfg.LogFile,
 	}, nil
 }

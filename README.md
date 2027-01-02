@@ -105,7 +105,8 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 - **Permission choices**: Tool approvals show selectable options (`Allow once`, `Always allow`, `Deny`) with arrow/Enter selection or `y`/`a`/`n` shortcuts; `Always allow` saves an exact tool/target rule
 - **CLI permissions**: One-off `--allow`/`--deny` flags, persisted rules via `jokod permissions`, and numbered approval choices during headless `run`
 - **Project notes**: Loads `AGENTS.md` at startup (4K cap), falling back to a built-in harness note or `default_agents_md` in `config.json`
-- **JSON config**: Secrets, active selections, MCP servers, favorites, and provider overrides live in `~/.jokod/config.json` (0600); env vars are fallbacks
+- **JSON config**: Secrets, active selections, MCP servers, favorites, provider overrides, and debug settings live in `~/.jokod/config.json` (0600); env vars are fallbacks
+- **Debug logging**: `--debug`/`--verbose` (or `JOKOD_DEBUG=1`, or `debug: true` in config) writes structured JSON-line events with timings, token usage, tool results, and compaction events; secrets are redacted and payloads truncated, headless defaults to stderr, and the TUI defaults to `~/.jokod/jokod.log`
 - **One-off CLI overrides**: `--provider`, `--model`, `--variant`, and `--base-url` for a single run without saving
 - **Model picker**: `/models` opens a searchable modal with Favorites pinned on top, provider labels, catalog display names, favorite/unfavorite with `Ctrl+F`, and a variant picker with `Ctrl+V`
 - **Model variants**: `/variant` opens a selectable variant popup (`default`, `low`, `medium`, `high`); `/variant <name>` sets one directly
@@ -171,6 +172,8 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 | `jokod permissions allow\|deny\|ask <tool[:target]>` | Save a permission rule (including an explicit `ask` override) |
 | `jokod --provider ... --model ... --variant ... --base-url ...` | One-off runtime overrides |
 | `jokod --allow <tool[:target]>` / `--deny <tool[:target]>` | One-off permission overrides (repeatable) |
+| `jokod --debug` / `--verbose` | Write structured, redacted debug logs |
+| `jokod --log-file <dest>` | Debug log destination: `stderr`, `off`, or a file path |
 
 `run`, `resume`, and `continue` can be combined so a headless run can continue a session (`jokod run --continue "next step"` or `jokod run --session <id> "next step"`). Set `JOKOD_CATALOG_URL` to point `jokod sync` at a custom catalog URL.
 
@@ -213,7 +216,9 @@ User settings and secrets live in `~/.jokod/config.json` with `0600` permissions
   "favorites": [
     {"provider": "openai", "model": "gpt-6.3-astra"}
   ],
-  "default_agents_md": ""
+  "default_agents_md": "",
+  "debug": false,
+  "log_file": ""
 }
 ```
 
@@ -232,6 +237,12 @@ jokod sync --source https://example.com/catalog.json
 Syncing replaces built-in providers/models, keeps custom providers/models you added, and updates catalog metadata (`catalog_version`, `catalog_source`, `catalog_synced_at`). A synced catalog newer than the embedded version is kept across restarts. A custom catalog must be valid JSON with `version` and at least one provider with `id`, `default_model`, and unique model ids.
 
 Project notes are loaded from `AGENTS.md` in the directory where you launch `jokod`, capped at 4,000 characters. When no `AGENTS.md` exists, jokod uses a built-in harness note explaining tools, approvals, and plan/build modes. Set `default_agents_md` in `config.json` to replace that fallback with your own global instructions.
+
+### Debug logging
+
+Enable structured debug logs with `--debug`/`--verbose`, `JOKOD_DEBUG=1`, or `"debug": true` in `config.json`. Headless runs write JSON lines to stderr by default; the TUI writes to `~/.jokod/jokod.log` so the screen stays clean. Override the destination with `--log-file <path|stderr|off>`, `JOKOD_LOG_FILE`, `JOKOD_LOG`, or `"log_file"` in `config.json`.
+
+Events cover provider/model request metadata and payload previews, request latency and token usage, provider errors, tool name/target/duration/exit status, compaction steps, and session saves. API keys are redacted and long strings are truncated by default.
 
 
 ### Permissions

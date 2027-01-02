@@ -39,6 +39,8 @@ type cliOptions struct {
 	permissions    map[string]string
 	permissionAct  string
 	permissionRule string
+	debug          bool
+	logFile        string
 }
 
 type stringListFlag []string
@@ -95,6 +97,9 @@ func parseArgs(args []string) (cliOptions, error) {
 	fs.StringVar(&opts.runMessage, "p", "", "run a message headlessly")
 	fs.StringVar(&opts.runMessage, "prompt", "", "run a message headlessly")
 	fs.BoolVar(&opts.autoApprove, "auto", false, "auto-approve tool calls during run")
+	fs.BoolVar(&opts.debug, "debug", false, "write structured debug logs")
+	fs.BoolVar(&opts.debug, "verbose", false, "write structured debug logs")
+	fs.StringVar(&opts.logFile, "log-file", "", "debug log destination (stderr, off, or a file path)")
 	var helpFlag bool
 	fs.BoolVar(&helpFlag, "h", false, "show help")
 	fs.BoolVar(&helpFlag, "help", false, "show help")
@@ -352,6 +357,8 @@ func printUsage(w io.Writer) {
 		{"--continue, -c", "Continue the last session"},
 		{"--run, -p, --prompt <message>", "Run headlessly with a message"},
 		{"--auto", "Auto-approve tool calls during headless run"},
+		{"--debug, --verbose", "Write structured, redacted debug logs"},
+		{"--log-file <dest>", "Debug log destination: stderr, off, or a file path"},
 		{"--allow <tool[:target]>", "Allow a tool for this run (repeatable)"},
 		{"--deny <tool[:target]>", "Deny a tool for this run (repeatable)"},
 		{"--provider <name>", "Provider override for this run"},
