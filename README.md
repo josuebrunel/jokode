@@ -97,6 +97,7 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 - **TUI**: Bubble Tea v2 with a transcript sidebar, collapsed thoughts (including inline `<thought>` blocks, expanded via `Ctrl+O` with `Thought: <duration>` headers), dynamic action status (`Waiting for model…`, `Thinking…`, `Preparing shell command…`, `Running shell…` with the active command), run meta lines with duration and tok/s, token usage, and diff viewer
 - **API key prompt**: Type, bracketed-paste, or `Ctrl+V` an API key, masked while entering
 - **Slim read tool**: Optional offset/limit (default 200 lines), numbered lines, remaining lines note
+- **Local code navigation**: Root-confined read-only `grep` (regex/literal, include/exclude globs, context lines, result caps), `glob` (`*`, `?`, `**`, sorted/capped), and `ls` (depth-limited tree) that skip `.git`, `vendor`, `node_modules`, and gitignored files
 - **Helpful edit errors**: Shows line numbers for zero/multiple matches
 - **Output filter**: Strips ANSI, collapses repeats, caps at 8K (head+tail), special handling for `go test`
 - **Token accounting**: Input/cached/output tokens per turn and per session

@@ -66,6 +66,12 @@ func toolRunningAction(name string) string {
 		return "Writing file…"
 	case "edit":
 		return "Applying edit…"
+	case "grep":
+		return "Searching files…"
+	case "glob":
+		return "Finding files…"
+	case "ls":
+		return "Listing files…"
 	case "search":
 		return "Searching the web…"
 	case "fetch":
@@ -102,6 +108,12 @@ func toolStatusAction(summary string) string {
 		return "Preparing file write…"
 	case "edit":
 		return "Preparing file edit…"
+	case "grep":
+		return "Preparing file search…"
+	case "glob":
+		return "Preparing file glob…"
+	case "ls":
+		return "Preparing directory listing…"
 	case "read":
 		return "Reading file…"
 	case "search":

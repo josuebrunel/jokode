@@ -14,15 +14,22 @@ import (
 // ---------------------------------------------------------------- tools
 
 type toolArgs struct {
-	Command string `json:"command,omitempty"`
-	Path    string `json:"path,omitempty"`
-	Content string `json:"content,omitempty"`
-	Old     string `json:"old,omitempty"`
-	New     string `json:"new,omitempty"`
-	Query   string `json:"query,omitempty"`
-	URL     string `json:"url,omitempty"`
-	Offset  int    `json:"offset,omitempty"`
-	Limit   int    `json:"limit,omitempty"`
+	Command    string `json:"command,omitempty"`
+	Path       string `json:"path,omitempty"`
+	Content    string `json:"content,omitempty"`
+	Old        string `json:"old,omitempty"`
+	New        string `json:"new,omitempty"`
+	Query      string `json:"query,omitempty"`
+	URL        string `json:"url,omitempty"`
+	Offset     int    `json:"offset,omitempty"`
+	Limit      int    `json:"limit,omitempty"`
+	Pattern    string `json:"pattern,omitempty"`
+	Literal    bool   `json:"literal,omitempty"`
+	Include    string `json:"include,omitempty"`
+	Exclude    string `json:"exclude,omitempty"`
+	Context    int    `json:"context,omitempty"`
+	MaxResults int    `json:"max_results,omitempty"`
+	Depth      int    `json:"depth,omitempty"`
 }
 
 func stringParam(desc string) map[string]any {
@@ -31,6 +38,10 @@ func stringParam(desc string) map[string]any {
 
 func integerParam(desc string) map[string]any {
 	return map[string]any{"type": "integer", "description": desc}
+}
+
+func booleanParam(desc string) map[string]any {
+	return map[string]any{"type": "boolean", "description": desc}
 }
 
 func tool(name, desc string, props map[string]any, required ...string) map[string]any {
@@ -61,6 +72,27 @@ var tools = []any{
 			"old":  stringParam("Exact text to replace. Must occur exactly once in the file."),
 			"new":  stringParam("Replacement text."),
 		}, "path", "old", "new"),
+	tool("grep", "Search project text files with a regular expression or literal string. Skips .git, vendor, node_modules, and gitignored files. Returns path:line: text matches with optional context lines.",
+		map[string]any{
+			"pattern":     stringParam("Regular expression to search for (or literal text when literal is true)."),
+			"literal":     booleanParam("Treat pattern as a literal string instead of a regular expression. Defaults to false."),
+			"include":     stringParam("Optional glob filter for files to include, for example *.go or internal/**/*.go."),
+			"exclude":     stringParam("Optional glob filter for files to exclude, for example *_test.go."),
+			"context":     integerParam("Lines of context before and after each match (0-5). Defaults to 0."),
+			"max_results": integerParam("Maximum matches to return (default 100, max 500)."),
+			"path":        stringParam("Optional file or directory relative to the project root to search."),
+		}, "pattern"),
+	tool("glob", "Find files by glob pattern. Supports *, ?, [...], and ** (for example **/*.go). Returns sorted matches; patterns without / match basenames at any depth.",
+		map[string]any{
+			"pattern":     stringParam("Glob pattern to match against project-relative paths."),
+			"max_results": integerParam("Maximum files to return (default 200, max 1000)."),
+		}, "pattern"),
+	tool("ls", "List a directory tree with optional depth. Skips .git, vendor, node_modules, and gitignored files. Paths in the listing are project-relative.",
+		map[string]any{
+			"path":        stringParam("Directory relative to the project root. Defaults to ."),
+			"depth":       integerParam("Maximum directory depth to show (default 1, max 5)."),
+			"max_results": integerParam("Maximum entries to return (default 200, max 1000)."),
+		}),
 	tool("bash", "Run a shell command in the project root.",
 		map[string]any{
 			"command": stringParam("Shell command to execute with bash."),
@@ -126,6 +158,12 @@ func runTool(ctx context.Context, root *os.Root, name string, a toolArgs, planMo
 		}
 		out := strings.Replace(content, a.Old, a.New, 1)
 		return "edited", root.WriteFile(a.Path, []byte(out), 0o644)
+	case "grep":
+		return runGrep(root, a)
+	case "glob":
+		return runGlob(root, a)
+	case "ls":
+		return runLS(root, a)
 	case "bash":
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()

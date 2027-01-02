@@ -280,8 +280,8 @@ func TestE2EFullToolLoopWithReasoningUsageAndIncrementalSave(t *testing.T) {
 	if requests[0].Body["model"] != "test-model" || requests[0].Body["stream"] != true {
 		t.Errorf("first request body = %#v", requests[0].Body)
 	}
-	if tools, ok := requests[0].Body["tools"].([]any); !ok || len(tools) != 6 {
-		t.Errorf("first request tools = %#v, want 6 tools", requests[0].Body["tools"])
+	if gotTools, ok := requests[0].Body["tools"].([]any); !ok || len(gotTools) != len(tools) {
+		t.Errorf("first request tools = %#v, want %d tools", requests[0].Body["tools"], len(tools))
 	}
 	if len(requests[1].Messages) != 4 {
 		t.Fatalf("second request messages = %d, want 4", len(requests[1].Messages))

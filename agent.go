@@ -528,6 +528,13 @@ func toolPermissionTarget(name string, args toolArgs) string {
 		return args.Query
 	case "fetch":
 		return args.URL
+	case "grep", "glob":
+		return args.Pattern
+	case "ls":
+		if args.Path == "" {
+			return "."
+		}
+		return args.Path
 	case "read", "write", "edit":
 		return args.Path
 	default:
