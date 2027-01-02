@@ -106,9 +106,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.output > 0 {
 			m.runOutput += msg.output
 		}
+		m.runCost += m.turnCost()
 		if msg.prompt != 0 || msg.cached != 0 || msg.output != 0 {
 			m.sessionUsage.prompt += msg.prompt
 			m.sessionUsage.cached += msg.cached
+			m.sessionUsage.cacheWrite += msg.cacheWrite
 			m.sessionUsage.output += msg.output
 			m.sessionUsage.total = m.sessionUsage.prompt + m.sessionUsage.output
 		}
@@ -139,7 +141,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			tokens = m.chars / 4
 		}
 		modeLabel, _ := m.modeLabelColor()
-		detail := m.displayModelName() + " · " + formatRunStats(elapsed, tokens)
+		detail := m.displayModelName() + " · " + formatCost(m.runCost) + " · " + formatRunStats(elapsed, tokens)
 		m.blocks = append(m.blocks, block{kind: "runmeta", text: detail, mode: modeLabel})
 		m.render()
 		return m, nil

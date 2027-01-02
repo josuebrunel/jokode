@@ -408,6 +408,40 @@ func catalogProviders(db *sql.DB) ([]catalogProvider, error) {
 	return providers, rows.Err()
 }
 
+func catalogModelSpec(db *sql.DB, provider, model string) (*ModelSpec, bool, error) {
+	row := db.QueryRow(`
+		SELECT model_id, name, context_limit, output_limit,
+		       cost_input, cost_output, cost_cache_read, cost_cache_write
+		FROM catalog_models
+		WHERE provider = ? AND model_id = ?
+	`, strings.ToLower(strings.TrimSpace(provider)), strings.TrimSpace(model))
+	spec := &ModelSpec{Provider: strings.ToLower(strings.TrimSpace(provider))}
+	err := row.Scan(
+		&spec.ID, &spec.Name, &spec.ContextLimit, &spec.OutputLimit,
+		&spec.Pricing.Input, &spec.Pricing.Output,
+		&spec.Pricing.CacheRead, &spec.Pricing.CacheWrite,
+	)
+	if err == sql.ErrNoRows {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return spec, true, nil
+}
+
+// ModelSpec returns catalog limits and pricing for a provider/model pair.
+func (s *SessionStore) ModelSpec(providerName, model string) (*ModelSpec, bool) {
+	if s == nil || s.db == nil {
+		return nil, false
+	}
+	spec, ok, err := catalogModelSpec(s.db, providerName, model)
+	if err != nil || !ok {
+		return nil, false
+	}
+	return spec, true
+}
+
 func catalogModelInfos(db *sql.DB, provider string) ([]ModelInfo, error) {
 	rows, err := db.Query(`
 		SELECT model_id, name FROM catalog_models

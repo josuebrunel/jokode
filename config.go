@@ -80,6 +80,10 @@ type Config struct {
 	RequestTimeout  string                     `json:"request_timeout,omitempty"`
 	TurnTimeout     string                     `json:"turn_timeout,omitempty"`
 	MaxRetries      *int                       `json:"max_retries,omitempty"`
+	ContextLimit    int                        `json:"context_limit,omitempty"`
+	OutputLimit     int                        `json:"output_limit,omitempty"`
+	TokenBudget     int                        `json:"token_budget,omitempty"`
+	CostBudget      float64                    `json:"cost_budget,omitempty"`
 }
 
 type RuntimeConfig struct {
@@ -93,13 +97,24 @@ type RuntimeConfig struct {
 	RequestTimeout time.Duration
 	TurnTimeout    time.Duration
 	MaxRetries     int
+	ContextLimit   int
+	OutputLimit    int
+	ContextLocked  bool
+	OutputLocked   bool
+	Pricing        ModelPricing
+	TokenBudget    int
+	CostBudget     float64
 }
 
 type RuntimeOverrides struct {
-	Provider string
-	Model    string
-	Variant  string
-	BaseURL  string
+	Provider     string
+	Model        string
+	Variant      string
+	BaseURL      string
+	ContextLimit int
+	OutputLimit  int
+	TokenBudget  int
+	CostBudget   float64
 }
 
 func jokodDir() (string, error) {
@@ -1057,6 +1072,105 @@ func (s *SessionStore) ResolveConfigWithOverrides(overrides RuntimeOverrides) (*
 		}
 		maxRetries = n
 	}
+	if cfg.ContextLimit < 0 {
+		return nil, fmt.Errorf("invalid context_limit %d: must be positive", cfg.ContextLimit)
+	}
+	if cfg.OutputLimit < 0 {
+		return nil, fmt.Errorf("invalid output_limit %d: must be positive", cfg.OutputLimit)
+	}
+	if cfg.TokenBudget < 0 {
+		return nil, fmt.Errorf("invalid token_budget %d: must be positive", cfg.TokenBudget)
+	}
+	if cfg.CostBudget < 0 {
+		return nil, fmt.Errorf("invalid cost_budget %v: must be positive", cfg.CostBudget)
+	}
+	if overrides.ContextLimit < 0 || overrides.OutputLimit < 0 || overrides.TokenBudget < 0 || overrides.CostBudget < 0 {
+		return nil, fmt.Errorf("limit and budget overrides must be positive")
+	}
+
+	var spec *ModelSpec
+	if found, ok, specErr := catalogModelSpec(s.db, p.Name, model); specErr != nil {
+		return nil, specErr
+	} else if ok {
+		spec = found
+	}
+
+	contextLimit := defaultContextLimit
+	contextLocked := false
+	if spec != nil && spec.ContextLimit > 0 {
+		contextLimit = spec.ContextLimit
+	}
+	if cfg.ContextLimit > 0 {
+		contextLimit = cfg.ContextLimit
+		contextLocked = true
+	}
+	if raw := strings.TrimSpace(os.Getenv("CONTEXT")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			contextLimit = n
+			contextLocked = true
+		}
+	}
+	if overrides.ContextLimit > 0 {
+		contextLimit = overrides.ContextLimit
+		contextLocked = true
+	}
+
+	outputLimit := 0
+	outputLocked := false
+	if spec != nil && spec.OutputLimit > 0 {
+		outputLimit = spec.OutputLimit
+	}
+	if cfg.OutputLimit > 0 {
+		outputLimit = cfg.OutputLimit
+		outputLocked = true
+	}
+	if raw := strings.TrimSpace(os.Getenv("JOKOD_OUTPUT_LIMIT")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			return nil, fmt.Errorf("invalid JOKOD_OUTPUT_LIMIT %q: must be zero or positive", raw)
+		}
+		if n > 0 {
+			outputLimit = n
+			outputLocked = true
+		}
+	}
+	if overrides.OutputLimit > 0 {
+		outputLimit = overrides.OutputLimit
+		outputLocked = true
+	}
+
+	tokenBudget := cfg.TokenBudget
+	if tokenBudget == 0 {
+		if raw := strings.TrimSpace(os.Getenv("JOKOD_TOKEN_BUDGET")); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 0 {
+				return nil, fmt.Errorf("invalid JOKOD_TOKEN_BUDGET %q: must be zero or positive", raw)
+			}
+			tokenBudget = n
+		}
+	}
+	if overrides.TokenBudget > 0 {
+		tokenBudget = overrides.TokenBudget
+	}
+
+	costBudget := cfg.CostBudget
+	if costBudget == 0 {
+		if raw := strings.TrimSpace(os.Getenv("JOKOD_COST_BUDGET")); raw != "" {
+			cost, err := strconv.ParseFloat(raw, 64)
+			if err != nil || cost < 0 {
+				return nil, fmt.Errorf("invalid JOKOD_COST_BUDGET %q: must be zero or positive", raw)
+			}
+			costBudget = cost
+		}
+	}
+	if overrides.CostBudget > 0 {
+		costBudget = overrides.CostBudget
+	}
+
+	pricing := ModelPricing{}
+	if spec != nil {
+		pricing = spec.Pricing
+	}
 	return &RuntimeConfig{
 		Provider:       *p,
 		BaseURL:        effectiveBaseURL(p, overrides.BaseURL),
@@ -1068,6 +1182,13 @@ func (s *SessionStore) ResolveConfigWithOverrides(overrides RuntimeOverrides) (*
 		RequestTimeout: requestTimeout,
 		TurnTimeout:    turnTimeout,
 		MaxRetries:     maxRetries,
+		ContextLimit:   contextLimit,
+		OutputLimit:    outputLimit,
+		ContextLocked:  contextLocked,
+		OutputLocked:   outputLocked,
+		Pricing:        pricing,
+		TokenBudget:    tokenBudget,
+		CostBudget:     costBudget,
 	}, nil
 }
 

@@ -62,8 +62,11 @@ type (
 	doneMsg         struct{ err error }
 	thoughtMsg      struct{}
 	steerAppliedMsg struct{ count int }
-	usageMsg        struct{ total, prompt, cached, output int }
-	warnMsg         string
+	usageMsg        struct {
+		total, prompt, cached, cacheWrite, output int
+		cost                                      float64
+	}
+	warnMsg string
 )
 
 type Agent struct {
@@ -74,11 +77,17 @@ type Agent struct {
 	history             []Message
 	send                func(tea.Msg)
 	contextLimit        int // max tokens for context window
+	outputLimit         int // max output tokens per response
+	contextLocked       bool
+	outputLocked        bool
 	requestTimeout      time.Duration
 	turnTimeout         time.Duration
 	maxRetries          int
 	retryBase           time.Duration
 	maxTurns            int
+	tokenBudget         int
+	costBudget          float64
+	pricing             ModelPricing
 	planMode            bool
 	store               *SessionStore
 	trace               *trace.Logger
@@ -90,9 +99,11 @@ type Agent struct {
 	createdAt           int64
 
 	// Token accounting
-	sessionPromptTokens int
-	sessionCachedTokens int
-	sessionOutputTokens int
+	sessionPromptTokens     int
+	sessionCachedTokens     int
+	sessionCacheWriteTokens int
+	sessionOutputTokens     int
+	lastContextTokens       int
 }
 
 // Steer queues a user message to be added to the conversation at the next
@@ -127,7 +138,58 @@ func (a *Agent) hasSteering() bool {
 func (a *Agent) resetSessionUsage() {
 	a.sessionPromptTokens = 0
 	a.sessionCachedTokens = 0
+	a.sessionCacheWriteTokens = 0
 	a.sessionOutputTokens = 0
+	a.lastContextTokens = 0
+}
+
+func (a *Agent) sessionTotalTokens() int {
+	return a.sessionPromptTokens + a.sessionOutputTokens
+}
+
+func (a *Agent) sessionCostEstimate() CostEstimate {
+	return a.pricing.EstimateCost(
+		a.sessionPromptTokens, a.sessionCachedTokens, a.sessionCacheWriteTokens, a.sessionOutputTokens)
+}
+
+// contextTokens returns the last request context size, or an estimate from
+// history before the first provider turn completes.
+func (a *Agent) contextTokens() int {
+	if a.lastContextTokens > 0 {
+		return a.lastContextTokens
+	}
+	return a.estimateHistoryTokens()
+}
+
+func (a *Agent) budgetCaps() BudgetCaps {
+	return BudgetCaps{TokenBudget: a.tokenBudget, CostBudget: a.costBudget}
+}
+
+func (a *Agent) checkBudget() error {
+	return a.budgetCaps().Check(a.sessionTotalTokens(), a.sessionCostEstimate().Total)
+}
+
+// applyCatalogSpec updates pricing and unlocked limits from a catalog entry.
+// A nil spec means the model has no catalog entry, so limits reset to defaults.
+func (a *Agent) applyCatalogSpec(spec *ModelSpec) {
+	var pricing ModelPricing
+	var contextLimit, outputLimit int
+	if spec != nil {
+		pricing = spec.Pricing
+		contextLimit = spec.ContextLimit
+		outputLimit = spec.OutputLimit
+	}
+	a.pricing = pricing
+	if !a.contextLocked {
+		if contextLimit > 0 {
+			a.contextLimit = contextLimit
+		} else {
+			a.contextLimit = defaultContextLimit
+		}
+	}
+	if !a.outputLocked {
+		a.outputLimit = outputLimit
+	}
 }
 
 // saveProgress persists the session after a completed turn so an interrupt or
@@ -342,6 +404,9 @@ func (a *Agent) streamAttempt(ctx context.Context, attempt int) (Message, bool, 
 	if a.effort != "" {
 		payload["reasoning_effort"] = a.effort
 	}
+	if a.outputLimit > 0 {
+		payload["max_tokens"] = a.outputLimit
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fail(err, false, false, nil)
@@ -419,12 +484,14 @@ func (a *Agent) streamAttempt(ctx context.Context, attempt int) (Message, bool, 
 		var chunk struct {
 			Error *struct{ Message string } `json:"error"`
 			Usage *struct {
-				Total      int `json:"total_tokens"`
-				Prompt     int `json:"prompt_tokens"`
-				Completion int `json:"completion_tokens"`
-				CacheHit   int `json:"prompt_cache_hit_tokens"`
-				Details    struct {
-					Cached int `json:"cached_tokens"`
+				Total         int `json:"total_tokens"`
+				Prompt        int `json:"prompt_tokens"`
+				Completion    int `json:"completion_tokens"`
+				CacheHit      int `json:"prompt_cache_hit_tokens"`
+				CacheCreation int `json:"cache_creation_input_tokens"`
+				Details       struct {
+					Cached     int `json:"cached_tokens"`
+					CacheWrite int `json:"cache_write_tokens"`
 				} `json:"prompt_tokens_details"`
 			} `json:"usage"`
 			Choices []struct {
@@ -454,11 +521,19 @@ func (a *Agent) streamAttempt(ctx context.Context, attempt int) (Message, bool, 
 			if cachedTokens == 0 {
 				cachedTokens = u.CacheHit
 			}
+			cacheWriteTokens := u.Details.CacheWrite
+			if cacheWriteTokens == 0 {
+				cacheWriteTokens = u.CacheCreation
+			}
 			totalTokens := u.Total
 			if totalTokens == 0 {
 				totalTokens = u.Prompt + outputTokens
 			}
-			usage = usageMsg{total: totalTokens, prompt: u.Prompt, cached: cachedTokens, output: outputTokens}
+			turnCost := a.pricing.EstimateCost(u.Prompt, cachedTokens, cacheWriteTokens, outputTokens).Total
+			usage = usageMsg{
+				total: totalTokens, prompt: u.Prompt, cached: cachedTokens,
+				cacheWrite: cacheWriteTokens, output: outputTokens, cost: turnCost,
+			}
 			hasUsage = true
 		}
 		if len(chunk.Choices) == 0 {
@@ -509,9 +584,12 @@ func (a *Agent) streamAttempt(ctx context.Context, attempt int) (Message, bool, 
 	if hasUsage {
 		a.sessionPromptTokens += usage.prompt
 		a.sessionCachedTokens += usage.cached
+		a.sessionCacheWriteTokens += usage.cacheWrite
 		a.sessionOutputTokens += usage.output
+		a.lastContextTokens = usage.prompt + usage.output
 		msg.PromptTokens = usage.prompt
 		msg.CachedTokens = usage.cached
+		msg.CacheWriteTokens = usage.cacheWrite
 		msg.OutputTokens = usage.output
 		a.send(usage)
 	}
@@ -519,7 +597,9 @@ func (a *Agent) streamAttempt(ctx context.Context, attempt int) (Message, bool, 
 		"provider": a.provider, "model": a.model, "attempt": attempt,
 		"duration_ms": time.Since(started).Milliseconds(),
 		"status_code": res.StatusCode, "finish_reason": finishReason,
-		"prompt_tokens": usage.prompt, "cached_tokens": usage.cached, "output_tokens": usage.output,
+		"prompt_tokens": usage.prompt, "cached_tokens": usage.cached,
+		"cache_write_tokens": usage.cacheWrite, "output_tokens": usage.output,
+		"cost_usd":   usage.cost,
 		"tool_calls": len(msg.ToolCalls), "response_chars": len(msg.Content),
 		"reasoning_chars": len(msg.Reasoning),
 	})
@@ -722,6 +802,16 @@ func (a *Agent) Run(ctx context.Context, prompt string, planMode bool) {
 	})
 	maxTurns := a.effectiveMaxTurns()
 	for turn := 1; turn <= maxTurns; turn++ { // hard cap on turns
+		if err := a.checkBudget(); err != nil {
+			a.trace.Log("budget.exceeded", map[string]any{
+				"turn": turn, "error": err.Error(),
+				"tokens": a.sessionTotalTokens(), "cost_usd": a.sessionCostEstimate().Total,
+				"token_budget": a.tokenBudget, "cost_budget": a.costBudget,
+			})
+			a.trace.Log("run.end", map[string]any{"turn": turn, "error": err.Error()})
+			a.send(doneMsg{err})
+			return
+		}
 		if steered := a.takeSteering(); len(steered) > 0 {
 			a.history = append(a.history, steered...)
 			a.send(steerAppliedMsg{count: len(steered)})
@@ -733,6 +823,22 @@ func (a *Agent) Run(ctx context.Context, prompt string, planMode bool) {
 			return
 		}
 		a.history = append(a.history, msg)
+		if err := a.checkBudget(); err != nil {
+			for _, tc := range msg.ToolCalls {
+				a.history = append(a.history, Message{
+					Role: "tool", ToolCallID: tc.ID, Content: "not executed: " + err.Error(),
+				})
+			}
+			a.saveProgress()
+			a.trace.Log("budget.exceeded", map[string]any{
+				"turn": turn, "error": err.Error(),
+				"tokens": a.sessionTotalTokens(), "cost_usd": a.sessionCostEstimate().Total,
+				"token_budget": a.tokenBudget, "cost_budget": a.costBudget,
+			})
+			a.trace.Log("run.end", map[string]any{"turn": turn, "error": err.Error()})
+			a.send(doneMsg{err})
+			return
+		}
 		if len(msg.ToolCalls) == 0 {
 			a.saveProgress()
 			if a.hasSteering() {

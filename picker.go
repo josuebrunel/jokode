@@ -243,6 +243,8 @@ func applyModelChoice(store *SessionStore, agent *Agent, c modelChoice, variant 
 	agent.key = resolveAPIKey(prov)
 	agent.model = c.Model
 	agent.effort = variant
+	spec, _ := store.ModelSpec(c.Provider, c.Model)
+	agent.applyCatalogSpec(spec)
 	return nil
 }
 

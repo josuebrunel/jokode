@@ -126,6 +126,11 @@ func parseArgs(args []string) (cliOptions, error) {
 	fs.StringVar(&opts.overrides.Model, "model", "", "model for this run (not saved)")
 	fs.StringVar(&opts.overrides.Variant, "variant", "", "reasoning variant for this run (not saved)")
 	fs.StringVar(&opts.overrides.BaseURL, "base-url", "", "API base URL for this run (not saved)")
+	fs.IntVar(&opts.overrides.ContextLimit, "context-limit", 0, "context window override for this run")
+	fs.IntVar(&opts.overrides.ContextLimit, "context", 0, "context window override for this run")
+	fs.IntVar(&opts.overrides.OutputLimit, "output-limit", 0, "output token limit override for this run")
+	fs.IntVar(&opts.overrides.TokenBudget, "token-budget", 0, "maximum session tokens for this run")
+	fs.Float64Var(&opts.overrides.CostBudget, "cost-budget", 0, "maximum estimated cost (USD) for this run")
 	fs.StringVar(&opts.syncSource, "source", "", "catalog URL or local file for sync")
 	fs.StringVar(&opts.syncSource, "catalog", "", "catalog URL or local file for sync")
 	fs.StringVar(&opts.syncSource, "url", "", "catalog URL for sync")
@@ -281,6 +286,18 @@ func parseArgs(args []string) (cliOptions, error) {
 	if opts.timeout < 0 {
 		return opts, fmt.Errorf("timeout must be positive")
 	}
+	if opts.overrides.ContextLimit < 0 {
+		return opts, fmt.Errorf("context-limit must be positive")
+	}
+	if opts.overrides.OutputLimit < 0 {
+		return opts, fmt.Errorf("output-limit must be positive")
+	}
+	if opts.overrides.TokenBudget < 0 {
+		return opts, fmt.Errorf("token-budget must be positive")
+	}
+	if opts.overrides.CostBudget < 0 {
+		return opts, fmt.Errorf("cost-budget must be positive")
+	}
 	if opts.promptFile != "" && opts.stdinPrompt {
 		return opts, fmt.Errorf("prompt-file and stdin cannot be combined")
 	}
@@ -401,6 +418,10 @@ func printUsage(w io.Writer) {
 		{"--model <name>", "Model override for this run"},
 		{"--variant <name>", "Reasoning variant override for this run"},
 		{"--base-url <url>", "Base URL override for this run"},
+		{"--context-limit <n>", "Context window override for this run (alias --context)"},
+		{"--output-limit <n>", "Output token limit override for this run"},
+		{"--token-budget <n>", "Stop the run/session after this many tokens"},
+		{"--cost-budget <usd>", "Stop the run/session after this estimated cost (USD)"},
 		{"--sync [--source|--catalog|--url <source>]", "Sync the model catalog"},
 		{"-n, --limit <count>", "Maximum sessions to list"},
 	}

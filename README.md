@@ -102,7 +102,9 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 - **Helpful edit errors**: Shows line numbers for zero/multiple matches
 - **Atomic multi-file patch tool**: `apply_patch` applies multi-hunk edits across files after validating every hunk, rolls back on write failure, refuses in Plan mode, and shows a combined diff preview when approval is required
 - **Output filter**: Strips ANSI, collapses repeats, caps at 8K (head+tail), special handling for `go test`
-- **Token accounting**: Input/cached/output tokens per turn and per session
+- **Token accounting**: Input/cached/output tokens per turn and per session, plus context percent/window
+- **Model limits & cost estimates**: Context/output limits and pricing come from the active catalog model; per-turn and session costs include input, output, cache-read, and cache-write rates
+- **Budgets**: Optional token or cost caps (`--token-budget`, `--cost-budget`, config, or env) stop a run/session with a clear message before more work is done
 - **Retries and timeouts**: Bounded exponential backoff with jitter for 429, 5xx, transient network errors, and timeouts before any output is streamed; honors `Retry-After`; non-retryable 4xx errors fail fast with actionable messages; request/turn timeouts and retry count are configurable
 - **History pruning**: At 70% context, stubs old tool results then summarizes older turns
 - **Plan/Build modes**: Tab to switch; Build is red and autonomous by default, Plan is blue, refuses write/edit, and asks before bash commands
@@ -175,6 +177,8 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 | `jokod permissions [list]` | List saved tool permission rules |
 | `jokod permissions allow\|deny\|ask <tool[:target]>` | Save a permission rule (including an explicit `ask` override) |
 | `jokod --provider ... --model ... --variant ... --base-url ...` | One-off runtime overrides |
+| `jokod --context-limit <n>` / `--output-limit <n>` | Override catalog context/output limits for this run |
+| `jokod --token-budget <n>` / `--cost-budget <usd>` | Stop the run/session after a token or estimated-cost cap |
 | `jokod --allow <tool[:target]>` / `--deny <tool[:target]>` | One-off permission overrides (repeatable) |
 | `jokod --debug` / `--verbose` | Write structured, redacted debug logs |
 | `jokod --log-file <dest>` | Debug log destination: `stderr`, `off`, or a file path |
@@ -192,7 +196,7 @@ jokod run --json --prompt-file task.md --auto
 printf 'summarize the changes on this branch' | jokod run --json --stdin --mode plan
 ```
 
-With `--json`, stdout contains one JSON object per line. Event types are `run_start`, `delta`, `reasoning_delta`, `thought_start`, `tool_call`, `tool_start`, `tool_end`, `approval`, `approval_result`, `warning`, `usage`, and `result`. The final `result` event includes `status` (`ok`, `error`, `cancelled`, or `timeout`), `session_id`, `content`, token totals, and `error` when present. Without `--json`, headless output stays plain text and tool/approval notices go to stderr.
+With `--json`, stdout contains one JSON object per line. Event types are `run_start`, `delta`, `reasoning_delta`, `thought_start`, `tool_call`, `tool_start`, `tool_end`, `approval`, `approval_result`, `warning`, `usage`, and `result`. `run_start` includes `context_limit` (and `output_limit` when known); `usage` includes `cost_usd`, `session_cost_usd`, `context_used`, `context_limit`, and `context_percent`. The final `result` event includes `status` (`ok`, `error`, `cancelled`, or `timeout`), `session_id`, `content`, token totals, `cost_usd`, context usage (`context_used`, `context_limit`, `context_percent`), configured budgets, and `error` when present. Without `--json`, headless output stays plain text, tool/approval notices go to stderr, and a final `[usage]` summary on stderr reports context percent/window, tokens, and estimated cost.
 
 `SIGINT` and `SIGTERM` cancel the active request, stop waiting for approvals, save completed progress, emit a cancelled `result` in JSON mode, and exit with a deterministic code: `0` success, `1` run error, `2` CLI usage error, `124` timeout, and `130` cancellation or signal.
 
@@ -240,9 +244,15 @@ User settings and secrets live in `~/.jokod/config.json` with `0600` permissions
   "log_file": "",
   "request_timeout": "2m",
   "turn_timeout": "10m",
-  "max_retries": 3
+  "max_retries": 3,
+  "context_limit": 1050000,
+  "output_limit": 128000,
+  "token_budget": 250000,
+  "cost_budget": 5
 }
 ```
+
+`context_limit` and `output_limit` override catalog limits when set; leave them unset to use the active model's catalog values (falling back to 128K context when the catalog has no entry). `token_budget` and `cost_budget` cap session usage for a run: when exceeded, the agent stops before running more tools or turns and reports a clear `budget exceeded` message. Leave budgets at `0`/unset to disable them.
 
 Default providers are seeded from the embedded catalog (`catalog.json`) on first run. Model lists are stored in `catalog_providers` / `catalog_models` in `~/.jokod/jokod.db`; legacy `models` arrays or custom providers in `config.json` are imported into the catalog tables on load. Built-in provider metadata is refreshed from the catalog while your API keys and enabled flags stay in `config.json`.
 
@@ -264,7 +274,7 @@ Project notes are loaded from `AGENTS.md` in the directory where you launch `jok
 
 Enable structured debug logs with `--debug`/`--verbose`, `JOKOD_DEBUG=1`, or `"debug": true` in `config.json`. Headless runs write JSON lines to stderr by default; the TUI writes to `~/.jokod/jokod.log` so the screen stays clean. Override the destination with `--log-file <path|stderr|off>`, `JOKOD_LOG_FILE`, `JOKOD_LOG`, or `"log_file"` in `config.json`.
 
-Events cover provider/model request metadata and payload previews, request latency and token usage, provider errors, tool name/target/duration/exit status, compaction steps, and session saves. API keys are redacted and long strings are truncated by default.
+Events cover provider/model request metadata and payload previews, request latency, token usage and estimated cost, provider errors, tool name/target/duration/exit status, budget stops, compaction steps, and session saves. API keys are redacted and long strings are truncated by default.
 
 
 ### Permissions
@@ -300,12 +310,19 @@ jokod --provider deepseek --model deepseek-v4-pro --variant high --base-url http
 
 # Provider retry/timeout tuning (fallbacks when config.json is unset)
 JOKOD_REQUEST_TIMEOUT=2m JOKOD_TURN_TIMEOUT=10m JOKOD_MAX_RETRIES=3 jokod run "fix tests"
+
+# Limits and budgets (CLI flags override env/config/catalog)
+CONTEXT=64000 JOKOD_OUTPUT_LIMIT=8192 jokod
+JOKOD_TOKEN_BUDGET=100000 JOKOD_COST_BUDGET=1.50 jokod run "fix tests"
+jokod run --context-limit 64000 --output-limit 4096 --token-budget 50000 --cost-budget 1 "fix tests"
 ```
 
 - API keys: `providers.<name>.api_key` first, then the provider's `api_key_env` variable; Google also falls back to `GOOGLE_API_KEY`.
 - Provider, model, variant and base URL come from `config.json` first. `PROVIDER`, `MODEL`, `VARIANT`/`EFFORT`, `JOKOD_BASE_URL`, and `OPENAI_BASE_URL` (for `openai`) are fallbacks only.
 - Retry and timeout settings come from `request_timeout`, `turn_timeout`, and `max_retries` in `config.json`, with `JOKOD_REQUEST_TIMEOUT`, `JOKOD_TURN_TIMEOUT`, and `JOKOD_MAX_RETRIES` as fallbacks; defaults are 2m per request, 10m per turn, and 3 retries.
-- `--provider`, `--model`, `--variant`, and `--base-url` override config for the current run and are never saved.
+- Context and output limits come from the active catalog model first, then `context_limit`/`output_limit` in `config.json`, then `CONTEXT`/`JOKOD_OUTPUT_LIMIT`, then `--context-limit`/`--output-limit` (CLI wins). The active model's catalog pricing (`cost_input`, `cost_output`, `cost_cache_read`, `cost_cache_write`, in USD per million tokens) drives per-turn/session cost estimates; cache prices fall back to input pricing when absent.
+- Budgets come from `token_budget`/`cost_budget` in `config.json`, with `JOKOD_TOKEN_BUDGET`/`JOKOD_COST_BUDGET` fallbacks, and `--token-budget`/`--cost-budget` overrides. A budget stop ends the run/session with a clear error and skips remaining tool calls.
+- `--provider`, `--model`, `--variant`, `--base-url`, `--context-limit`, `--output-limit`, `--token-budget`, and `--cost-budget` override config for the current run and are never saved.
 - Use `/provider <name>` inside the TUI to switch providers; the choice is saved to `config.json`.
 - Use `/models` to open the model picker. Type to search by catalog display name, model ID, or provider; `Up`/`Down` navigate, `Enter` selects (updates provider, model and variant), `Ctrl+F` favorites/unfavorites, `Ctrl+V` opens the variant picker, and `Esc` closes. Favorites are pinned at the top and saved in `config.json`.
 - If the selected provider has no API key, jokod prompts for it and saves it to `providers.<name>.api_key` in `config.json`.
@@ -363,6 +380,7 @@ jokode/
 ├── permissions.go       # Permission repository backed by config.json
 ├── session.go           # SQLite sessions/messages + FTS5
 ├── catalog.go           # Embedded catalog.json + SQLite catalog sync
+├── cost.go              # Model limits/pricing, cost math, and budget caps
 ├── catalog.json         # Curated providers and recent models from opencode/models.dev
 ├── web.go / mcp.go      # Web tools and Model Context Protocol adapters
 ├── clipboard.go         # Bubble Tea clipboard/OSC 52 bridge

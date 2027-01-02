@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -53,6 +52,8 @@ func applySessionToAgent(agent *Agent, session *Session) {
 	agent.sessionPromptTokens = session.PromptTokens
 	agent.sessionCachedTokens = session.CachedTokens
 	agent.sessionOutputTokens = session.OutputTokens
+	agent.sessionCacheWriteTokens = 0
+	agent.lastContextTokens = 0
 }
 
 func prepareRuntime(store *SessionStore, overrides RuntimeOverrides) (*Agent, *os.Root, *RuntimeConfig, error) {
@@ -63,10 +64,6 @@ func prepareRuntime(store *SessionStore, overrides RuntimeOverrides) (*Agent, *o
 	root, err := os.OpenRoot(".")
 	if err != nil {
 		return nil, nil, nil, err
-	}
-	limit, _ := strconv.Atoi(os.Getenv("CONTEXT"))
-	if limit <= 0 {
-		limit = 128_000
 	}
 	agentsMD := project.LoadAgentsMD(root, store.DefaultAgentsMD())
 	systemPrompt := "You are a concise coding agent. Read files before editing them. Use the tools to do the work."
@@ -80,7 +77,13 @@ func prepareRuntime(store *SessionStore, overrides RuntimeOverrides) (*Agent, *o
 		model:          cfg.Model,
 		effort:         cfg.Variant,
 		root:           root,
-		contextLimit:   limit,
+		contextLimit:   cfg.ContextLimit,
+		outputLimit:    cfg.OutputLimit,
+		contextLocked:  cfg.ContextLocked,
+		outputLocked:   cfg.OutputLocked,
+		pricing:        cfg.Pricing,
+		tokenBudget:    cfg.TokenBudget,
+		costBudget:     cfg.CostBudget,
 		history:        []Message{{Role: "system", Content: systemPrompt}},
 		store:          store,
 		requestTimeout: cfg.RequestTimeout,
@@ -260,10 +263,21 @@ func runHeadlessWithContext(parent context.Context, opts cliOptions, stdout, std
 	if opts.jsonOutput {
 		emitter = newNDJSONEmitter(stdout)
 	}
-	emitter.emit("run_start", map[string]any{
+	startFields := map[string]any{
 		"session_id": agent.sessionID, "provider": agent.provider, "model": agent.model,
 		"mode": modeName, "resumed": resumed != nil, "auto": opts.autoApprove,
-	})
+		"context_limit": agent.contextLimit,
+	}
+	if agent.outputLimit > 0 {
+		startFields["output_limit"] = agent.outputLimit
+	}
+	if agent.tokenBudget > 0 {
+		startFields["token_budget"] = agent.tokenBudget
+	}
+	if agent.costBudget > 0 {
+		startFields["cost_budget"] = agent.costBudget
+	}
+	emitter.emit("run_start", startFields)
 	agent.trace.Log("run.start", map[string]any{
 		"mode": "headless", "provider": agent.provider, "model": agent.model,
 		"session_id": agent.sessionID, "resumed": resumed != nil, "auto": opts.autoApprove,
@@ -349,8 +363,14 @@ func runHeadlessWithContext(parent context.Context, opts cliOptions, stdout, std
 			}
 		case usageMsg:
 			if emitter != nil {
+				contextUsed := agent.contextTokens()
+				est := agent.sessionCostEstimate()
 				emitter.emit("usage", map[string]any{
-					"total": m.total, "prompt": m.prompt, "cached": m.cached, "output": m.output,
+					"total": m.total, "prompt": m.prompt, "cached": m.cached,
+					"cache_write": m.cacheWrite, "output": m.output,
+					"cost_usd": m.cost, "session_cost_usd": est.Total,
+					"context_used": contextUsed, "context_limit": agent.contextLimit,
+					"context_percent": pct(contextUsed, agent.contextLimit),
 				})
 			}
 		case doneMsg:
@@ -387,12 +407,28 @@ func runHeadlessWithContext(parent context.Context, opts cliOptions, stdout, std
 	case finalErr != nil:
 		status = "error"
 	}
+	contextUsed := agent.contextTokens()
+	costEstimate := agent.sessionCostEstimate()
 	if emitter != nil {
 		fields := map[string]any{
 			"status": status, "session_id": agent.sessionID, "content": lastAssistantContent(agent.history),
 			"prompt_tokens": agent.sessionPromptTokens, "cached_tokens": agent.sessionCachedTokens,
-			"output_tokens": agent.sessionOutputTokens,
-			"total_tokens":  agent.sessionPromptTokens + agent.sessionOutputTokens,
+			"cache_write_tokens": agent.sessionCacheWriteTokens,
+			"output_tokens":      agent.sessionOutputTokens,
+			"total_tokens":       agent.sessionTotalTokens(),
+			"cost_usd":           costEstimate.Total,
+			"context_used":       contextUsed,
+			"context_limit":      agent.contextLimit,
+			"context_percent":    pct(contextUsed, agent.contextLimit),
+		}
+		if agent.outputLimit > 0 {
+			fields["output_limit"] = agent.outputLimit
+		}
+		if agent.tokenBudget > 0 {
+			fields["token_budget"] = agent.tokenBudget
+		}
+		if agent.costBudget > 0 {
+			fields["cost_budget"] = agent.costBudget
 		}
 		if finalErr != nil {
 			fields["error"] = finalErr.Error()
@@ -400,8 +436,15 @@ func runHeadlessWithContext(parent context.Context, opts cliOptions, stdout, std
 		emitter.emit("result", fields)
 	} else {
 		fmt.Fprintln(stdout)
+		fmt.Fprintf(stderr, "[usage] context %d%% (%s) · %s in / %s out · %s\n",
+			pct(contextUsed, agent.contextLimit), formatContextUsage(contextUsed, agent.contextLimit),
+			kilo(agent.sessionPromptTokens), kilo(agent.sessionOutputTokens), formatCost(costEstimate.Total))
 	}
-	agent.trace.Log("run.end", map[string]any{"mode": "headless", "session_id": agent.sessionID, "error": errorString(finalErr)})
+	agent.trace.Log("run.end", map[string]any{
+		"mode": "headless", "session_id": agent.sessionID, "error": errorString(finalErr),
+		"prompt_tokens": agent.sessionPromptTokens, "output_tokens": agent.sessionOutputTokens,
+		"cost_usd": costEstimate.Total, "context_used": contextUsed, "context_limit": agent.contextLimit,
+	})
 	return finalErr
 }
 

@@ -31,11 +31,12 @@ func (m *model) status() string {
 			strings.Repeat("·", pos)+"■■■"+strings.Repeat("·", 5-pos)) +
 			text.Render("  esc") + muted.Render(" interrupt")
 	}
-	// Show turn tokens and session tokens
+	// Show turn tokens, session tokens, context usage and cache hits.
 	turn := fmt.Sprintf("turn: %s/%s", kilo(m.usage.prompt), kilo(m.usage.output))
 	sess := fmt.Sprintf("session: %s/%s", kilo(m.sessionUsage.prompt), kilo(m.sessionUsage.output))
+	ctx := fmt.Sprintf("ctx: %d%%", pct(m.contextUsedTokens(), m.limit))
 	cache := fmt.Sprintf("%d%% cached", pct(m.sessionUsage.cached, m.sessionUsage.prompt))
-	right := muted.Render(fmt.Sprintf("%s · %s · %s  ", turn, sess, cache)) +
+	right := muted.Render(fmt.Sprintf("%s · %s · %s · %s  ", turn, sess, ctx, cache)) +
 		text.Render("ctrl+o") + muted.Render(" details")
 	gap := max(m.mainW()-lipgloss.Width(left)-lipgloss.Width(right), 1)
 	return left + strings.Repeat(" ", gap) + right
@@ -45,14 +46,19 @@ func (m *model) sidebar() string {
 	on := lipgloss.NewStyle().Background(panel)
 	head, body := on.Foreground(fg).Bold(true), on.Foreground(dim)
 	w := sideWidth - 4
+	contextUsed := m.contextUsedTokens()
 	lines := []string{
 		head.Render(short(m.title, w)), "",
 		head.Render("Context"),
-		body.Render(fmt.Sprintf("Turn: %s in / %s out", kilo(m.usage.prompt), kilo(m.usage.output))),
-		body.Render(fmt.Sprintf("Session: %s in / %s out", kilo(m.sessionUsage.prompt), kilo(m.sessionUsage.output))),
-		body.Render(fmt.Sprintf("%d%% used, %d%% cached", pct(m.sessionUsage.total, m.limit), pct(m.sessionUsage.cached, m.sessionUsage.prompt))), "",
-		head.Render("Tools"),
+		body.Render(fmt.Sprintf("Turn: %s/%s · %s", kilo(m.usage.prompt), kilo(m.usage.output), formatCost(m.turnCost()))),
+		body.Render(fmt.Sprintf("Session: %s/%s · %s", kilo(m.sessionUsage.prompt), kilo(m.sessionUsage.output), formatCost(m.sessionCost()))),
+		body.Render(fmt.Sprintf("Context: %d%% used (%s)", pct(contextUsed, m.limit), formatContextUsage(contextUsed, m.limit))),
+		body.Render(fmt.Sprintf("Cache: %d%% hit", pct(m.sessionUsage.cached, m.sessionUsage.prompt))),
 	}
+	if caps := m.budgetCaps(); caps.Enabled() {
+		lines = append(lines, body.Render("Budget: "+budgetCapLabel(caps)))
+	}
+	lines = append(lines, "", head.Render("Tools"))
 	for _, t := range []struct{ name, note string }{
 		{"read", "auto"}, {"write", "asks"}, {"edit", "asks"}, {"bash", "asks"},
 	} {

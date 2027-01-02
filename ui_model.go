@@ -78,6 +78,7 @@ type model struct {
 	toolDetail    string             // active shell command shown under the status line
 	modelName     string             // display name of the active model
 	runOutput     int                // output tokens accumulated this run
+	runCost       float64            // estimated cost accumulated this run
 	showSessions  bool               // showing session list
 	showSearch    bool               // showing search results
 	picker        *modelPicker
@@ -136,9 +137,15 @@ func newModel(a *Agent) *model {
 	ta.SetStyles(styles)
 	ta.Focus()
 
-	limit, err := strconv.Atoi(os.Getenv("CONTEXT"))
-	if err != nil || limit <= 0 {
-		limit = 128_000
+	limit := 0
+	if a != nil {
+		limit = a.contextLimit
+	}
+	if limit <= 0 {
+		limit, _ = strconv.Atoi(os.Getenv("CONTEXT"))
+	}
+	if limit <= 0 {
+		limit = defaultContextLimit
 	}
 	vp := viewport.New()
 	vp.SoftWrap = true
@@ -156,6 +163,46 @@ func (m *model) refreshModelName() {
 		name = m.agent.model
 	}
 	m.modelName = name
+	if m.agent != nil && m.agent.contextLimit > 0 {
+		m.limit = m.agent.contextLimit
+	}
+}
+
+func (m *model) modelPricing() ModelPricing {
+	if m.agent == nil {
+		return ModelPricing{}
+	}
+	return m.agent.pricing
+}
+
+func (m *model) turnCost() float64 {
+	if m.usage.cost != 0 {
+		return m.usage.cost
+	}
+	return m.modelPricing().EstimateCost(
+		m.usage.prompt, m.usage.cached, m.usage.cacheWrite, m.usage.output).Total
+}
+
+func (m *model) sessionCost() float64 {
+	return m.modelPricing().EstimateCost(
+		m.sessionUsage.prompt, m.sessionUsage.cached, m.sessionUsage.cacheWrite, m.sessionUsage.output).Total
+}
+
+func (m *model) contextUsedTokens() int {
+	if m.usage.prompt > 0 || m.usage.output > 0 {
+		return m.usage.prompt + m.usage.output
+	}
+	if m.agent != nil {
+		return m.agent.contextTokens()
+	}
+	return m.sessionUsage.total
+}
+
+func (m *model) budgetCaps() BudgetCaps {
+	if m.agent == nil {
+		return BudgetCaps{}
+	}
+	return m.agent.budgetCaps()
 }
 
 func stripModeNote(content string) string {

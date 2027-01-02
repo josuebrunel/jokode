@@ -69,7 +69,7 @@ func (m *model) submit() tea.Cmd {
 	m.add("user", prompt)
 	m.view.GotoBottom()
 	ctx, cancel := context.WithCancel(context.Background())
-	m.cancel, m.started, m.chars, m.runOutput = cancel, time.Now(), 0, 0
+	m.cancel, m.started, m.chars, m.runOutput, m.runCost = cancel, time.Now(), 0, 0, 0
 	m.phase, m.toolAction, m.toolDetail = phaseWaiting, "", ""
 	m.run++
 	agent := func() tea.Msg { m.agent.Run(ctx, fullPrompt, planMode); return nil }
@@ -88,6 +88,7 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 		m.agent.resetSessionUsage()
 		m.usage = usageMsg{}
 		m.sessionUsage = usageMsg{}
+		m.runCost = 0
 		m.title = "New session"
 		if m.agent != nil {
 			m.agent.title = m.title
@@ -164,6 +165,7 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 		m.agent.resetSessionUsage()
 		m.usage = usageMsg{}
 		m.sessionUsage = usageMsg{}
+		m.runCost = 0
 		m.title = "New session"
 		if m.agent != nil {
 			m.agent.title = m.title
@@ -230,6 +232,8 @@ func (m *model) switchProvider(name string) tea.Cmd {
 	m.agent.baseURL = effectiveBaseURL(p, "")
 	m.agent.key = key
 	m.agent.model = p.DefaultModel
+	spec, _ := m.store.ModelSpec(p.Name, p.DefaultModel)
+	m.agent.applyCatalogSpec(spec)
 	m.refreshModelName()
 	if key == "" {
 		m.add("warn", fmt.Sprintf("Provider changed to %s (model %s), but providers.%s.api_key is not set in %s (or %s)",
@@ -271,8 +275,10 @@ func (m *model) showSessionList() tea.Cmd {
 func (m *model) applySession(session *Session) {
 	applySessionToAgent(m.agent, session)
 	m.usage = usageMsg{}
+	m.runCost = 0
 	m.sessionUsage.prompt = session.PromptTokens
 	m.sessionUsage.cached = session.CachedTokens
+	m.sessionUsage.cacheWrite = 0
 	m.sessionUsage.output = session.OutputTokens
 	m.sessionUsage.total = session.PromptTokens + session.OutputTokens
 	m.title = session.Title
