@@ -19,6 +19,7 @@ A slim, token-saving coding agent in Go with a Bubble Tea v2 TUI. Talks to any O
 
 ## Contents
 
+- [Installation](#installation)
 - [Quick Start](#quick-start)
 - [Features](#features)
 - [Commands](#commands)
@@ -27,34 +28,61 @@ A slim, token-saving coding agent in Go with a Bubble Tea v2 TUI. Talks to any O
 - [Architecture](#architecture)
 - [License](#license)
 
+## Installation
+
+Prebuilt static binaries are published on the [GitHub Releases](https://github.com/josuebrunel/jokode/releases) page for Linux and macOS (`amd64`/`arm64`) and Windows (`amd64`), along with `checksums.txt`.
+
+### Linux / macOS
+
+```bash
+# Pick the binary for your platform (example: linux-amd64)
+binary=jokod-linux-amd64 # or jokod-linux-arm64, jokod-darwin-amd64, jokod-darwin-arm64
+base=https://github.com/josuebrunel/jokode/releases/latest/download
+
+curl -fLO "$base/$binary"
+curl -fLO "$base/checksums.txt"
+grep " $binary\$" checksums.txt | sha256sum -c -
+chmod +x "$binary"
+sudo mv "$binary" /usr/local/bin/jokod
+jokod --help
+```
+
+### Windows
+
+Download `jokod-windows-amd64.exe` from the latest release, verify it against `checksums.txt`, rename it to `jokod.exe`, and add its directory to `PATH`.
+
+### Build from source
+
+```bash
+git clone https://github.com/josuebrunel/jokode.git
+cd jokode
+go build -ldflags="-X main.version=$(git describe --tags --always --dirty)" -o jokod .
+go install .
+```
+
 ## Quick Start
 
 ```bash
-# 1. Clone and build
-git clone https://github.com/josuebrunel/jokode.git
-cd jokode
-go build -o jokod .
+# 1. Initialize config (~/.jokod/config.json and ~/.jokod/jokod.db)
+jokod --init
 
-# 2. Initialize config (~/.jokod/config.json and ~/.jokod/jokod.db)
-./jokod --init
-
-# 3. Add an API key in ~/.jokod/config.json under providers.<name>.api_key
+# 2. Add an API key in ~/.jokod/config.json under providers.<name>.api_key
 #    (the file is chmod 600), or export the provider's env var, e.g.
 #    OPENAI_API_KEY=sk-...
 
-# 4. Run (defaults to provider openai, model gpt-6.3-astra)
-./jokod
+# 3. Run (defaults to provider openai, model gpt-6.3-astra)
+jokod
 
 # Optional: override provider, model, variant or base URL for one run (not saved)
-./jokod --provider deepseek --model deepseek-v4-pro --variant high
+jokod --provider deepseek --model deepseek-v4-pro --variant high
 
 # CLI helpers
-./jokod models                  # list available models as provider/model
-./jokod sessions                # list saved sessions
-./jokod resume <session-id>     # resume a session in the TUI
-./jokod continue                # continue the most recent session
-./jokod run "fix the tests"     # headless run; use --auto to approve tool calls
-./jokod sync                    # sync catalog.json from the repo into SQLite
+jokod models                  # list available models as provider/model
+jokod sessions                # list saved sessions
+jokod resume <session-id>     # resume a session in the TUI
+jokod continue                # continue the most recent session
+jokod run "fix the tests"     # headless run; use --auto to approve tool calls
+jokod sync                    # sync catalog.json from the repo into SQLite
 ```
 
 ## Features
@@ -228,10 +256,10 @@ Set a provider's key with `providers.<name>.api_key` in `config.json`; no enviro
 ```bash
 # Fallbacks when config.json has no key / base URL / variant
 OPENAI_API_KEY=sk-...
-JOKOD_BASE_URL=https://api.openai.com/v1 VARIANT=high ./jokod
+JOKOD_BASE_URL=https://api.openai.com/v1 VARIANT=high jokod
 
 # One-off overrides (not saved to config.json)
-./jokod --provider deepseek --model deepseek-v4-pro --variant high --base-url https://api.deepseek.com/v1
+jokod --provider deepseek --model deepseek-v4-pro --variant high --base-url https://api.deepseek.com/v1
 ```
 
 - API keys: `providers.<name>.api_key` first, then the provider's `api_key_env` variable; Google also falls back to `GOOGLE_API_KEY`.
@@ -271,6 +299,7 @@ On first run, jokod automatically migrates the previous SQLite config tables (`p
 go vet ./...
 go test ./...
 go build -o jokod .
+jokod --help
 ```
 
 CI builds static binaries for Linux, macOS, and Windows (`amd64`/`arm64`, with Windows on `amd64`) and uploads each as an artifact. Pushing a `v*` tag creates a GitHub release with all binaries, `checksums.txt`, and generated release notes. Builds embed the version from `git describe` via `-X main.version` and show it in `jokod --help`.
