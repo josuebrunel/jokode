@@ -77,6 +77,23 @@ func (p *Parser) Flush() []Segment {
 	return []Segment{seg}
 }
 
+// StripThoughts returns content with inline <thought>...</thought> sections
+// removed, including unclosed trailing thought blocks.
+func StripThoughts(content string) string {
+	if content == "" {
+		return ""
+	}
+	p := &Parser{}
+	segs := append(p.Feed(content), p.Flush()...)
+	var b strings.Builder
+	for _, seg := range segs {
+		if seg.Kind == Visible {
+			b.WriteString(seg.Text)
+		}
+	}
+	return b.String()
+}
+
 func partialTagSuffix(s, tag string) int {
 	maxLen := min(len(s), len(tag)-1)
 	for n := maxLen; n > 0; n-- {

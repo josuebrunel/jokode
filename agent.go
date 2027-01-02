@@ -106,6 +106,22 @@ func (a *Agent) resetSessionUsage() {
 	a.sessionOutputTokens = 0
 }
 
+// requestHistory returns a copy of the conversation for the provider with
+// prior reasoning stripped: reasoning_content fields and inline thought blocks
+// are kept in local history for display and persistence, but resent tokens are
+// wasted when providers already got the visible answer.
+func (a *Agent) requestHistory() []Message {
+	msgs := make([]Message, len(a.history))
+	copy(msgs, a.history)
+	for i := range msgs {
+		msgs[i].Reasoning = ""
+		if msgs[i].Role == "assistant" {
+			msgs[i].Content = reasoning.StripThoughts(msgs[i].Content)
+		}
+	}
+	return msgs
+}
+
 // stream does one model turn, forwarding text deltas as they arrive.
 func (a *Agent) stream(ctx context.Context) (Message, error) {
 	msg := Message{Role: "assistant"}
@@ -113,7 +129,7 @@ func (a *Agent) stream(ctx context.Context) (Message, error) {
 		a.send(phaseMsg{phase: phaseWaiting})
 	}
 	payload := map[string]any{
-		"model": a.model, "messages": a.history, "tools": tools, "stream": true,
+		"model": a.model, "messages": a.requestHistory(), "tools": tools, "stream": true,
 		"stream_options": map[string]bool{"include_usage": true},
 	}
 	if a.effort != "" {
