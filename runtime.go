@@ -66,8 +66,13 @@ func prepareRuntime(store *SessionStore, overrides RuntimeOverrides) (*Agent, *o
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	mcpMgr, err := NewMCPManager(store)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	root, err := os.OpenRoot(".")
 	if err != nil {
+		_ = mcpMgr.Close()
 		return nil, nil, nil, err
 	}
 	agentsMD := project.LoadAgentsMD(root, store.DefaultAgentsMD())
@@ -98,6 +103,11 @@ func prepareRuntime(store *SessionStore, overrides RuntimeOverrides) (*Agent, *o
 		compactionThreshold: cfg.CompactionThreshold,
 		maxTurns:            cfg.MaxTurns,
 		maxRetries:          cfg.MaxRetries,
+	}
+	if mcpMgr.HasServers() {
+		agent.mcp = mcpMgr
+	} else {
+		_ = mcpMgr.Close()
 	}
 	return agent, root, cfg, nil
 }
@@ -157,6 +167,7 @@ func runTUI(opts cliOptions) error {
 	}
 	defer root.Close()
 	defer agent.stopBashJobs()
+	defer agent.closeMCP()
 
 	logger, closeLog, _, err := openTraceLogger("tui", opts, cfg, os.Stderr, agent.key)
 	if err != nil {
@@ -253,6 +264,7 @@ func runHeadlessWithContext(parent context.Context, opts cliOptions, stdout, std
 	}
 	defer root.Close()
 	defer agent.stopBashJobs()
+	defer agent.closeMCP()
 
 	logger, closeLog, _, err := openTraceLogger("headless", opts, cfg, stderr, agent.key)
 	if err != nil {

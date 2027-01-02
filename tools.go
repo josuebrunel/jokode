@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -30,6 +31,35 @@ type toolArgs struct {
 	Action         string      `json:"action,omitempty"`
 	JobID          string      `json:"job_id,omitempty"`
 	TimeoutSeconds int         `json:"timeout_seconds,omitempty"`
+	Server         string      `json:"server,omitempty"`
+	Tool           string      `json:"tool,omitempty"`
+	Args           string      `json:"args,omitempty"`
+}
+
+// UnmarshalJSON accepts mcp args as either a JSON object string or an inline
+// JSON object, keeping toolArgs.Args as a string internally.
+func (a *toolArgs) UnmarshalJSON(data []byte) error {
+	type toolArgsAlias toolArgs
+	raw := toolArgsAlias(*a)
+	aux := struct {
+		*toolArgsAlias
+		Args json.RawMessage `json:"args"`
+	}{toolArgsAlias: &raw}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*a = toolArgs(raw)
+	a.Args = ""
+	if len(aux.Args) == 0 || string(aux.Args) == "null" {
+		return nil
+	}
+	var str string
+	if err := json.Unmarshal(aux.Args, &str); err == nil {
+		a.Args = str
+		return nil
+	}
+	a.Args = strings.TrimSpace(string(aux.Args))
+	return nil
 }
 
 func stringParam(desc string) map[string]any {

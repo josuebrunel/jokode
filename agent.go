@@ -102,6 +102,7 @@ type Agent struct {
 	bashNextJob         int
 	approvalMu          sync.Mutex
 	bashGuard           *bashGuard
+	mcp                 *MCPManager
 	// toolRunner overrides local tool execution in tests.
 	toolRunner func(ctx context.Context, name string, args toolArgs) (string, error)
 	steerMu    sync.Mutex
@@ -420,8 +421,9 @@ func (a *Agent) streamAttempt(ctx context.Context, attempt int) (Message, bool, 
 		logError(err, fields)
 		return msg, emitted, &providerAttemptError{err: err, retryable: retryable}
 	}
+	agentTools := toolListFor(a.mcp)
 	payload := map[string]any{
-		"model": a.model, "messages": a.requestHistory(), "tools": tools, "stream": true,
+		"model": a.model, "messages": a.requestHistory(), "tools": agentTools, "stream": true,
 		"stream_options": map[string]bool{"include_usage": true},
 	}
 	if a.effort != "" {
@@ -436,7 +438,7 @@ func (a *Agent) streamAttempt(ctx context.Context, attempt int) (Message, bool, 
 	}
 	a.trace.Log("request.start", map[string]any{
 		"provider": a.provider, "model": a.model, "url": a.baseURL + "/chat/completions",
-		"attempt": attempt, "messages": len(a.history), "tools": len(tools),
+		"attempt": attempt, "messages": len(a.history), "tools": len(agentTools),
 		"effort": a.effort, "payload": string(body),
 	})
 	req, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, a.baseURL+"/chat/completions", bytes.NewReader(body))
@@ -644,6 +646,30 @@ func toolPermissionTarget(name string, args toolArgs) string {
 			return action + " " + args.JobID
 		}
 		return action
+	case "mcp":
+		action := strings.ToLower(strings.TrimSpace(args.Action))
+		server := strings.TrimSpace(args.Server)
+		toolName := strings.TrimSpace(args.Tool)
+		switch action {
+		case "call", "describe":
+			if server != "" && toolName != "" {
+				return server + ":" + toolName
+			}
+			if server != "" {
+				return server
+			}
+		case "list":
+			if server != "" {
+				return server
+			}
+			return "list"
+		default:
+			if server != "" {
+				return server
+			}
+			return action
+		}
+		return action
 	case "search":
 		return args.Query
 	case "fetch":
@@ -666,6 +692,12 @@ func toolPermissionTarget(name string, args toolArgs) string {
 
 func toolSummary(name string, args toolArgs) string {
 	detail := toolPermissionTarget(name, args)
+	if name == "mcp" {
+		action := strings.ToLower(strings.TrimSpace(args.Action))
+		if action != "" && detail != action {
+			detail = action + " " + detail
+		}
+	}
 	if detail == "" {
 		return name
 	}
@@ -709,6 +741,12 @@ func (a *Agent) permissionDecision(tool, target string) (string, string) {
 func (a *Agent) permissionAction(tool, target string) string {
 	action, _ := a.permissionDecision(tool, target)
 	return action
+}
+
+func (a *Agent) closeMCP() {
+	if a != nil && a.mcp != nil {
+		_ = a.mcp.Close()
+	}
 }
 
 // call runs one tool call, asking the user first if it can change things.
@@ -861,10 +899,26 @@ func (a *Agent) callWith(ctx context.Context, tc ToolCall, send func(tea.Msg)) s
 		return fmt.Sprintf("error: %s not allowed in plan mode", name)
 	}
 
-	// Tools that need approval (modify files)
-	needsApproval := name == "write" || name == "edit" || name == "apply_patch" || name == "bash"
+	// Tools that need approval (modify files or run external MCP tools)
+	needsApproval := name == "write" || name == "edit" || name == "apply_patch" || name == "bash" || name == "mcp"
 	decision, decisionReason := "allow", ""
-	if needsApproval {
+	if name == "mcp" {
+		var immediate string
+		decision, decisionReason, immediate = a.mcpPermissionDecision(args, target)
+		if immediate != "" {
+			a.trace.Log("tool.denied", map[string]any{"name": name, "target": target, "reason": decisionReason})
+			return immediate
+		}
+		switch decision {
+		case "allow":
+			needsApproval = false
+		case "ask":
+			needsApproval = true
+		case "deny":
+			a.trace.Log("tool.denied", map[string]any{"name": name, "target": target, "reason": decisionReason})
+			return fmt.Sprintf("permission denied for %s", name)
+		}
+	} else if needsApproval {
 		decision, decisionReason = a.permissionDecision(name, target)
 		switch decision {
 		case "allow":
@@ -925,6 +979,12 @@ func (a *Agent) callWith(ctx context.Context, tc ToolCall, send func(tea.Msg)) s
 				warning = "[Guardrail: dangerous bash command pattern matched] " + warning
 			}
 			detail = summary + "\n" + warning
+		case "mcp":
+			detail = summary
+			if strings.TrimSpace(args.Args) != "" {
+				detail += "\nArgs: " + strings.TrimSpace(args.Args)
+			}
+			detail += "\n[Warning: MCP tools run on an external server and may modify files or call external systems]"
 		}
 		approved, cancelled := a.askApproval(ctx, send, approvalMsg{
 			prompt: detail, diffInfo: diffInfo, tool: name, target: target,
@@ -951,6 +1011,8 @@ func (a *Agent) callWith(ctx context.Context, tc ToolCall, send func(tea.Msg)) s
 		out, err = a.toolRunner(ctx, name, args)
 	case name == "bash":
 		out, err = a.runBash(ctx, args, send)
+	case name == "mcp":
+		out, err = runMCPTool(ctx, a.mcp, args, a.planMode)
 	default:
 		out, err = runTool(ctx, a.root, name, args, a.planMode)
 	}

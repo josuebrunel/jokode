@@ -130,7 +130,7 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 - **Sessions & search**: SQLite at `~/.jokod/jokod.db` with FTS5 full-text search; sessions are saved incrementally after each completed turn and only after at least one user/assistant exchange
 - **Web tools**: Search (DuckDuckGo) and fetch (HTML to Markdown, passage selection, caching, host approval)
 - **Diff rendering**: Side-by-side at 120+ columns, unified below, syntax highlighting via chroma
-- **MCP support**: Model Context Protocol via the official Go SDK (off by default)
+- **MCP support**: Model Context Protocol via the official Go SDK, off by default; when `mcp_servers` is configured, one lazy `mcp(action, server, tool, args)` tool supports `list`/`describe`/`call` with `allowed_tools`/`safe_tools`, selectable approval prompts, Plan mode refusal for unsafe tools, filtered output, and subprocess cleanup on exit
 
 ## Commands
 
@@ -371,9 +371,34 @@ jokod run --context-limit 64000 --output-limit 4096 --token-budget 50000 --cost-
 
 Run `jokod models` to see the full catalog, or `jokod models <provider>` for one provider.
 
-### MCP servers and migration
+### MCP servers
 
-MCP server definitions live under `mcp_servers` in `config.json`.
+MCP is off by default: the `mcp` tool is only exposed to the model when `mcp_servers` has at least one entry in `~/.jokod/config.json` (server definitions are never read from project files). Each server can restrict callable tools with `allowed_tools`, mark read-only tools with `safe_tools`, and receive extra environment variables:
+
+```json
+{
+  "mcp_servers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
+      "env": {"DEBUG": "0"},
+      "allowed_tools": ["read_file", "list_directory"],
+      "safe_tools": ["read_file"]
+    }
+  }
+}
+```
+
+The model uses a single `mcp` tool, so full schemas load only on demand:
+
+- `{"action":"list"}` lists configured server names; adding `"server":"filesystem"` lists that server's tools.
+- `{"action":"describe","server":"filesystem","tool":"read_file"}` returns one tool's schema.
+- `{"action":"call","server":"filesystem","tool":"read_file","args":"{\"path\":\"/tmp/file.txt\"}"}` invokes the tool. `args` accepts either a JSON object string or an inline JSON object.
+- Servers start lazily on the first list/describe/call; jokod owns the sessions and terminates/reaps subprocesses when the TUI or headless run exits.
+- When `allowed_tools` is non-empty, calls to unlisted tools fail before any approval prompt. `safe_tools` skip approval and are allowed in Plan mode; other calls in Plan mode are refused (`not marked safe`).
+- Unsafe calls in Build mode use the normal selectable permission prompt (`Allow once`, `Always allow`, `Deny`; numbered choices in headless runs). `Always allow` saves `mcp:<server>:<tool>` in `permissions` (for example `mcp:filesystem:read_file`); CLI `--allow`/`--deny` and saved rules (`mcp`, `mcp:<server>`, `mcp:<server>:<tool>`) take precedence over defaults.
+- MCP results pass through the same output filter as bash output (ANSI stripping, repeat collapsing, 8K cap with raw output saved under `.jokod/out/`).
+- There is no separate `/mcp-approve` command: approvals and persistent allow rules flow through the standard permission system.
 
 On first run, jokod automatically migrates the previous SQLite config tables (`providers`, `models`, `prefs`, `mcp_servers`) and `~/.jokod/.env` keys into `config.json`, then drops the old tables and renames the env file to `.env.migrated`. Legacy MCP-only `config.json` files are imported and backed up as `config.json.migrated`.
 
