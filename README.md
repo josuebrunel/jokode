@@ -99,6 +99,7 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 - **Slim read tool**: Optional offset/limit (default 200 lines), numbered lines, remaining lines note
 - **Local code navigation**: Root-confined read-only `grep` (regex/literal, include/exclude globs, context lines, result caps), `glob` (`*`, `?`, `**`, sorted/capped), and `ls` (depth-limited tree) that skip `.git`, `vendor`, `node_modules`, and gitignored files
 - **Helpful edit errors**: Shows line numbers for zero/multiple matches
+- **Atomic multi-file patch tool**: `apply_patch` applies multi-hunk edits across files after validating every hunk, rolls back on write failure, refuses in Plan mode, and shows a combined diff preview when approval is required
 - **Output filter**: Strips ANSI, collapses repeats, caps at 8K (head+tail), special handling for `go test`
 - **Token accounting**: Input/cached/output tokens per turn and per session
 - **Retries and timeouts**: Bounded exponential backoff with jitter for 429, 5xx, transient network errors, and timeouts before any output is streamed; honors `Retry-After`; non-retryable 4xx errors fail fast with actionable messages; request/turn timeouts and retry count are configurable

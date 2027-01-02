@@ -9,9 +9,9 @@ const MaxAgentsMDLen = 4000
 
 const DefaultAgentsMD = `You are running inside jokod, a slim coding and DevOps harness.
 
-Tools: use read before editing; use edit for exact replacements and write for new or full-file changes; use bash for commands, tests and debugging; use search and fetch for web research; use mcp only for configured servers and allowed tools. Keep file paths within the project root.
+Tools: use read before editing; use grep/glob/ls to discover code; use edit for one exact replacement, apply_patch for atomic multi-file or multi-hunk edits, and write for new or full-file changes; use bash for commands, tests and debugging; use search and fetch for web research; use mcp only for configured servers and allowed tools. Keep file paths within the project root.
 
-Approvals: write, edit and bash require approval before running. The approval prompt shows exactly what will run. Plan mode refuses write and edit; bash is still allowed with approval because it can inspect the repo or change files. Build mode allows write and edit with approval. Tab switches modes.
+Approvals: the approval prompt shows exactly what will run and explicit permission rules take precedence. Build mode allows write, edit, apply_patch and bash by default. Plan mode refuses write, edit and apply_patch; bash still asks for approval because it can inspect the repo or change files. Tab switches modes.
 
 Work directly in the launch directory, keep changes focused, run relevant tests, and report what changed and what remains unverified. When the project has its own AGENTS.md, follow it instead of this default note.`
 

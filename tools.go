@@ -14,22 +14,23 @@ import (
 // ---------------------------------------------------------------- tools
 
 type toolArgs struct {
-	Command    string `json:"command,omitempty"`
-	Path       string `json:"path,omitempty"`
-	Content    string `json:"content,omitempty"`
-	Old        string `json:"old,omitempty"`
-	New        string `json:"new,omitempty"`
-	Query      string `json:"query,omitempty"`
-	URL        string `json:"url,omitempty"`
-	Offset     int    `json:"offset,omitempty"`
-	Limit      int    `json:"limit,omitempty"`
-	Pattern    string `json:"pattern,omitempty"`
-	Literal    bool   `json:"literal,omitempty"`
-	Include    string `json:"include,omitempty"`
-	Exclude    string `json:"exclude,omitempty"`
-	Context    int    `json:"context,omitempty"`
-	MaxResults int    `json:"max_results,omitempty"`
-	Depth      int    `json:"depth,omitempty"`
+	Command    string      `json:"command,omitempty"`
+	Path       string      `json:"path,omitempty"`
+	Content    string      `json:"content,omitempty"`
+	Old        string      `json:"old,omitempty"`
+	New        string      `json:"new,omitempty"`
+	Query      string      `json:"query,omitempty"`
+	URL        string      `json:"url,omitempty"`
+	Offset     int         `json:"offset,omitempty"`
+	Limit      int         `json:"limit,omitempty"`
+	Pattern    string      `json:"pattern,omitempty"`
+	Literal    bool        `json:"literal,omitempty"`
+	Include    string      `json:"include,omitempty"`
+	Exclude    string      `json:"exclude,omitempty"`
+	Context    int         `json:"context,omitempty"`
+	MaxResults int         `json:"max_results,omitempty"`
+	Depth      int         `json:"depth,omitempty"`
+	Edits      []patchEdit `json:"edits,omitempty"`
 }
 
 func stringParam(desc string) map[string]any {
@@ -72,6 +73,22 @@ var tools = []any{
 			"old":  stringParam("Exact text to replace. Must occur exactly once in the file."),
 			"new":  stringParam("Replacement text."),
 		}, "path", "old", "new"),
+	tool("apply_patch", "Apply multiple exact text replacements across one or more files atomically. Each edit's old text must be unique in the file when that edit is applied. All edits are validated before any file is written; if any edit fails, no files change.",
+		map[string]any{
+			"edits": map[string]any{
+				"type":        "array",
+				"description": "Ordered edit list applied atomically. Multiple edits may target the same file (hunks) or different files. Paths are relative to the project root.",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path": stringParam("Path relative to the project root."),
+						"old":  stringParam("Exact text to replace. Must occur exactly once when applied."),
+						"new":  stringParam("Replacement text."),
+					},
+					"required": []string{"path", "old", "new"},
+				},
+			},
+		}, "edits"),
 	tool("grep", "Search project text files with a regular expression or literal string. Skips .git, vendor, node_modules, and gitignored files. Returns path:line: text matches with optional context lines.",
 		map[string]any{
 			"pattern":     stringParam("Regular expression to search for (or literal text when literal is true)."),
@@ -158,6 +175,8 @@ func runTool(ctx context.Context, root *os.Root, name string, a toolArgs, planMo
 		}
 		out := strings.Replace(content, a.Old, a.New, 1)
 		return "edited", root.WriteFile(a.Path, []byte(out), 0o644)
+	case "apply_patch":
+		return runApplyPatch(root, a, planMode)
 	case "grep":
 		return runGrep(root, a)
 	case "glob":

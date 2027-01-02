@@ -483,7 +483,7 @@ func writePermissions(w io.Writer, store *SessionStore) error {
 	}
 	sort.Strings(keys)
 	if len(keys) == 0 {
-		fmt.Fprintln(w, "No custom permission rules (write, edit and bash ask by default)")
+		fmt.Fprintln(w, "No custom permission rules (explicit rules override mode defaults)")
 		return nil
 	}
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)

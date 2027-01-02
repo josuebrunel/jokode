@@ -528,6 +528,8 @@ func toolPermissionTarget(name string, args toolArgs) string {
 		return args.Query
 	case "fetch":
 		return args.URL
+	case "apply_patch":
+		return applyPatchTarget(args)
 	case "grep", "glob":
 		return args.Pattern
 	case "ls":
@@ -561,7 +563,7 @@ func (a *Agent) permissionAction(tool, target string) string {
 	}
 	// Build mode is autonomous by default; plan mode stays cautious and asks
 	// before running shell commands.
-	if !a.planMode && (tool == "write" || tool == "edit" || tool == "bash") {
+	if !a.planMode && (tool == "write" || tool == "edit" || tool == "apply_patch" || tool == "bash") {
 		return permissions.Allow
 	}
 	return permissions.Ask
@@ -595,13 +597,13 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 	a.send(toolMsg(summary))
 	target := toolPermissionTarget(name, args)
 
-	if a.planMode && (name == "write" || name == "edit") {
+	if a.planMode && (name == "write" || name == "edit" || name == "apply_patch") {
 		a.trace.Log("tool.denied", map[string]any{"name": name, "target": target, "reason": "plan mode"})
 		return fmt.Sprintf("error: %s not allowed in plan mode", name)
 	}
 
 	// Tools that need approval (modify files)
-	needsApproval := name == "write" || name == "edit" || name == "bash"
+	needsApproval := name == "write" || name == "edit" || name == "apply_patch" || name == "bash"
 	if needsApproval {
 		switch a.permissionAction(name, target) {
 		case "allow":
@@ -644,6 +646,12 @@ func (a *Agent) call(ctx context.Context, tc ToolCall) string {
 				IsNewFile: false,
 			}
 			detail = diff.FormatDiffForApproval(*diffInfo, 80)
+		case "apply_patch":
+			plan, err := prepareApplyPatch(a.root, args.Edits)
+			if err != nil {
+				return "error: " + err.Error()
+			}
+			detail = formatApplyPatchPreview(plan)
 		case "bash":
 			warning := "[Warning: bash can modify files outside the project]"
 			if a.planMode {

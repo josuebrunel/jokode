@@ -91,7 +91,7 @@ func TestToolSchemasUseExpectedTypesAndRequirements(t *testing.T) {
 			t.Errorf("edit required missing %q: %v", want, req)
 		}
 	}
-	for _, name := range []string{"read", "write", "edit", "bash", "search", "fetch"} {
+	for _, name := range []string{"read", "write", "edit", "apply_patch", "grep", "glob", "ls", "bash", "search", "fetch"} {
 		schema := toolSchemaByName(t, name)
 		props := schema["properties"].(map[string]any)
 		for r := range requiredSet(t, schema) {
