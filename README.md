@@ -107,8 +107,8 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 - **Project notes**: Loads `AGENTS.md` at startup (4K cap), falling back to a built-in harness note or `default_agents_md` in `config.json`
 - **JSON config**: Secrets, active selections, MCP servers, favorites, and provider overrides live in `~/.jokod/config.json` (0600); env vars are fallbacks
 - **One-off CLI overrides**: `--provider`, `--model`, `--variant`, and `--base-url` for a single run without saving
-- **Model picker**: `/models` opens a searchable modal with Favorites pinned on top, provider labels, favorite/unfavorite with `Ctrl+F`, and variant cycling with `Ctrl+V`
-- **Model variants**: Optional reasoning effort/variant saved in config or set with `/variant`
+- **Model picker**: `/models` opens a searchable modal with Favorites pinned on top, provider labels, catalog display names, favorite/unfavorite with `Ctrl+F`, and a variant picker with `Ctrl+V`
+- **Model variants**: `/variant` opens a selectable variant popup (`default`, `low`, `medium`, `high`); `/variant <name>` sets one directly
 - **Slash commands**: `/clear`, `/compact`, `/copy`, `/init`, `/provider`, `/models`, `/variant`, `/exit`, `/quit`, `/sessions`, `/resume`, `/search`
 - **Clipboard**: Drag in the transcript to select and copy text; `/copy` copies the last assistant response
 - **Command autocomplete**: Type `/` to open the command menu; Up/Down navigate, Tab completes, Enter runs or asks for arguments
@@ -135,7 +135,7 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 | `Up` / `Down` | Navigate model picker (when open) |
 | `Enter` | Select highlighted model (picker) or save API key (API key prompt) |
 | `Ctrl+F` | Favorite/unfavorite highlighted model (when picker is open) |
-| `Ctrl+V` | Cycle variant in the model picker (`low`, `medium`, `high`, default) |
+| `Ctrl+V` | Open variant picker in the model picker (`default`, `low`, `medium`, `high`) |
 | `Ctrl+U` | Clear model search or API key input |
 | `Ctrl+V` | Paste into the API key prompt or model search |
 | `Esc` | Close the model picker, cancel the API key prompt, or deny a permission prompt |
@@ -147,7 +147,7 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 | `/init` | Initialize a new session |
 | `/provider [name]` | List or switch providers |
 | `/models [provider]` | Open model picker (optionally filtered by provider) |
-| `/variant <name>` | Set reasoning variant (for example `low`, `medium`, `high`) |
+| `/variant [name]` | Open the variant picker, or set and save a variant directly |
 | `/exit` | Exit the application |
 | `/quit` | Exit the application |
 | `/sessions` | List saved sessions |
@@ -270,9 +270,9 @@ jokod --provider deepseek --model deepseek-v4-pro --variant high --base-url http
 - Provider, model, variant and base URL come from `config.json` first. `PROVIDER`, `MODEL`, `VARIANT`/`EFFORT`, `JOKOD_BASE_URL`, and `OPENAI_BASE_URL` (for `openai`) are fallbacks only.
 - `--provider`, `--model`, `--variant`, and `--base-url` override config for the current run and are never saved.
 - Use `/provider <name>` inside the TUI to switch providers; the choice is saved to `config.json`.
-- Use `/models` to open the model picker. Type to search, `Up`/`Down` to navigate, `Enter` to select (updates provider, model and variant), `Ctrl+F` to favorite/unfavorite, `Ctrl+V` to cycle variant, and `Esc` to close. Favorites are pinned at the top and saved in `config.json`.
+- Use `/models` to open the model picker. Type to search by catalog display name, model ID, or provider; `Up`/`Down` navigate, `Enter` selects (updates provider, model and variant), `Ctrl+F` favorites/unfavorites, `Ctrl+V` opens the variant picker, and `Esc` closes. Favorites are pinned at the top and saved in `config.json`.
 - If the selected provider has no API key, jokod prompts for it and saves it to `providers.<name>.api_key` in `config.json`.
-- `/variant <name>` sets the reasoning variant.
+- `/variant` opens the reasoning variant picker; `/variant <name>` sets a variant directly (`/variant default` clears it).
 
 ### Built-in providers
 

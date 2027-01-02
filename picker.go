@@ -8,12 +8,11 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-var variantOptions = []string{"", "low", "medium", "high"}
-
 type modelChoice struct {
 	Provider      string
 	ProviderLabel string
 	Model         string
+	Name          string
 	Favorite      bool
 }
 
@@ -73,16 +72,21 @@ func buildModelChoices(store *SessionStore, providerFilter string) ([]modelChoic
 		if filter != "" && p.Name != filter {
 			continue
 		}
-		models, err := store.ListModels(p.Name)
+		models, err := store.ListModelInfo(p.Name)
 		if err != nil {
 			return nil, err
 		}
 		for _, model := range models {
+			name := strings.TrimSpace(model.Name)
+			if name == "" {
+				name = model.ID
+			}
 			choices = append(choices, modelChoice{
 				Provider:      p.Name,
 				ProviderLabel: providerLabel(p.Name),
-				Model:         model,
-				Favorite:      favorites[p.Name+"\x00"+model],
+				Model:         model.ID,
+				Name:          name,
+				Favorite:      favorites[p.Name+"\x00"+model.ID],
 			})
 		}
 	}
@@ -109,7 +113,7 @@ func (p *modelPicker) matches(c modelChoice) bool {
 	if q == "" {
 		return true
 	}
-	haystack := strings.ToLower(c.Model + " " + c.Provider + " " + c.ProviderLabel)
+	haystack := strings.ToLower(c.Name + " " + c.Model + " " + c.Provider + " " + c.ProviderLabel)
 	for _, term := range strings.Fields(q) {
 		if !strings.Contains(haystack, term) {
 			return false
@@ -282,7 +286,7 @@ func (m *model) handlePickerKey(key string, text string) tea.Cmd {
 			p.toggleFavorite(m.store)
 		}
 	case "ctrl+v":
-		p.cycleVariant()
+		return m.openVariantPicker(true)
 	case "ctrl+u":
 		p.clearQuery()
 	case "backspace":
@@ -430,7 +434,11 @@ func (p *modelPicker) renderChoiceOn(c modelChoice, selected bool, width int, on
 		star = "★"
 	}
 	starWidth := lipgloss.Width(star)
-	left := " " + c.Model + "  " + c.ProviderLabel
+	display := strings.TrimSpace(c.Name)
+	if display == "" {
+		display = c.Model
+	}
+	left := " " + display + "  " + c.ProviderLabel
 	left = short(left, max(width-starWidth-3, 1))
 	pad := max(width-lipgloss.Width(left)-starWidth-1, 1)
 	if selected {

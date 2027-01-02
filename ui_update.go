@@ -144,7 +144,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.view, cmd = m.view.Update(msg)
 		return m, cmd
 	case tea.MouseClickMsg:
-		if (m.picker != nil && m.picker.open) || m.keyPrompt != nil {
+		if (m.picker != nil && m.picker.open) || m.variantPicker != nil || m.keyPrompt != nil {
 			return m, nil
 		}
 		m.notice = ""
@@ -181,6 +181,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.PasteMsg:
 		m.notice = ""
 		m.clearSelection()
+		if m.variantPicker != nil {
+			return m, nil
+		}
 		if m.keyPrompt != nil {
 			m.pasteAPIKey(msg.Content)
 			return m, nil
@@ -207,6 +210,15 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Quit
 			}
 			return m, m.handleKeyPromptKey(msg.String(), msg.Text)
+		}
+		if m.variantPicker != nil {
+			if msg.String() == "ctrl+c" {
+				if m.cancel != nil {
+					m.cancel()
+				}
+				return m, tea.Quit
+			}
+			return m, m.handleVariantPickerKey(msg.String())
 		}
 		if m.picker != nil && m.picker.open {
 			if msg.String() == "ctrl+c" {

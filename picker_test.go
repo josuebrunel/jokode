@@ -181,3 +181,48 @@ func TestPickerViewRendersSectionsAndHints(t *testing.T) {
 		}
 	}
 }
+
+func TestModelPickerSearchUsesCatalogDisplayNames(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	clearConfigEnv(t)
+	store, err := NewSessionStore()
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+	defer store.Close()
+
+	p, err := newModelPicker(store, "", "")
+	if err != nil {
+		t.Fatalf("newModelPicker: %v", err)
+	}
+	p.appendText("1214")
+	found := map[string]bool{}
+	for _, c := range p.items {
+		found[c.Provider+"/"+c.Model] = true
+		if c.Provider == "deepseek" && c.Model == "deepseek-flash" && c.Name != "DeepSeek V4.1 Flash 1214" {
+			t.Errorf("deepseek display name = %q", c.Name)
+		}
+	}
+	for _, want := range []string{
+		"deepseek/deepseek-flash",
+		"opencode/deepseek-v4.1-flash-free",
+		"opencode/deepseek-v4.1-flash",
+		"opencode/deepseek-v4.1-flash-fast",
+		"opencode/deepseek-v4.1-flash-ultra-fast",
+		"openrouter/deepseek/deepseek-v4.1-flash-1214",
+	} {
+		if !found[want] {
+			t.Errorf("search 1214 missing %s (got %v)", want, found)
+		}
+	}
+
+	p.clearQuery()
+	p.appendText("V4.1 Flash 1214 Free")
+	if len(p.items) != 1 || p.items[0].Model != "deepseek-v4.1-flash-free" {
+		t.Errorf("name search = %+v, want deepseek-v4.1-flash-free", p.items)
+	}
+	m := &model{store: store, picker: p, width: 120, height: 35}
+	if view := m.pickerView(); !strings.Contains(view, "DeepSeek V4.1 Flash 1214 Free") {
+		t.Errorf("picker view should show display name:\n%s", view)
+	}
+}

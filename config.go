@@ -52,6 +52,11 @@ func (p *Provider) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+type ModelInfo struct {
+	ID   string
+	Name string
+}
+
 type FavoriteModel struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
@@ -729,6 +734,14 @@ func (s *SessionStore) ListModels(providerName string) ([]string, error) {
 		return nil, err
 	}
 	return catalogModelIDs(s.db, providerName)
+}
+
+// ListModelInfo returns model IDs with their catalog display names.
+func (s *SessionStore) ListModelInfo(providerName string) ([]ModelInfo, error) {
+	if _, err := s.GetProvider(providerName); err != nil {
+		return nil, err
+	}
+	return catalogModelInfos(s.db, providerName)
 }
 
 // ModelDisplayName returns the catalog display name for a model, or an empty

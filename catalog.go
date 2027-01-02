@@ -408,6 +408,27 @@ func catalogProviders(db *sql.DB) ([]catalogProvider, error) {
 	return providers, rows.Err()
 }
 
+func catalogModelInfos(db *sql.DB, provider string) ([]ModelInfo, error) {
+	rows, err := db.Query(`
+		SELECT model_id, name FROM catalog_models
+		WHERE provider = ?
+		ORDER BY CASE WHEN release_date = '' THEN 1 ELSE 0 END, release_date DESC, model_id ASC
+	`, strings.ToLower(strings.TrimSpace(provider)))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var models []ModelInfo
+	for rows.Next() {
+		var m ModelInfo
+		if err := rows.Scan(&m.ID, &m.Name); err != nil {
+			return nil, err
+		}
+		models = append(models, m)
+	}
+	return models, rows.Err()
+}
+
 func catalogModelIDs(db *sql.DB, provider string) ([]string, error) {
 	rows, err := db.Query(`
 		SELECT model_id FROM catalog_models

@@ -54,7 +54,7 @@ var slashCommands = []commandInfo{
 	{name: "/init", desc: "Initialize a new session"},
 	{name: "/provider", desc: "List or switch providers"},
 	{name: "/models", desc: "Open model picker"},
-	{name: "/variant", desc: "Set reasoning variant", takesArg: true},
+	{name: "/variant", desc: "Pick or set reasoning variant"},
 	{name: "/sessions", desc: "List saved sessions"},
 	{name: "/resume", desc: "Resume a session", takesArg: true},
 	{name: "/search", desc: "Search message history", takesArg: true},
@@ -63,27 +63,28 @@ var slashCommands = []commandInfo{
 }
 
 type model struct {
-	agent        *Agent
-	store        *SessionStore
-	view         viewport.Model
-	input        textarea.Model
-	blocks       []block
-	pending      *approvalMsg
-	approvalIdx  int
-	cancel       context.CancelFunc // non-nil while the agent is running
-	expanded     bool               // show tool calls instead of a summary
-	planMode     bool               // plan mode: read-only, no write/edit
-	phase        string             // current run activity for the status line
-	toolAction   string             // status text for the active tool call
-	toolDetail   string             // active shell command shown under the status line
-	modelName    string             // display name of the active model
-	runOutput    int                // output tokens accumulated this run
-	showSessions bool               // showing session list
-	showSearch   bool               // showing search results
-	picker       *modelPicker
-	keyPrompt    *apiKeyPrompt
-	sel          textSelection
-	notice       string
+	agent         *Agent
+	store         *SessionStore
+	view          viewport.Model
+	input         textarea.Model
+	blocks        []block
+	pending       *approvalMsg
+	approvalIdx   int
+	cancel        context.CancelFunc // non-nil while the agent is running
+	expanded      bool               // show tool calls instead of a summary
+	planMode      bool               // plan mode: read-only, no write/edit
+	phase         string             // current run activity for the status line
+	toolAction    string             // status text for the active tool call
+	toolDetail    string             // active shell command shown under the status line
+	modelName     string             // display name of the active model
+	runOutput     int                // output tokens accumulated this run
+	showSessions  bool               // showing session list
+	showSearch    bool               // showing search results
+	picker        *modelPicker
+	variantPicker *variantPicker
+	keyPrompt     *apiKeyPrompt
+	sel           textSelection
+	notice        string
 
 	completeIdx       int
 	completeDismissed bool

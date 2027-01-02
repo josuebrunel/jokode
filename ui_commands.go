@@ -104,17 +104,22 @@ func (m *model) handleCommand(cmd string) tea.Cmd {
 		return copyToClipboard(text)
 	case "/variant":
 		if len(parts) < 2 {
-			m.add("warn", "Usage: /variant <name>")
-			return nil
+			return m.openVariantPicker(false)
 		}
-		m.agent.effort = parts[1]
+		value := parts[1]
+		if strings.EqualFold(value, "default") {
+			value = ""
+		}
+		prev := m.agent.effort
+		m.agent.effort = value
 		if m.store != nil {
-			if err := m.store.SetVariant(parts[1]); err != nil {
+			if err := m.store.SetVariant(value); err != nil {
+				m.agent.effort = prev
 				m.add("warn", fmt.Sprintf("Failed to save variant: %v", err))
 				return nil
 			}
 		}
-		m.add("meta", fmt.Sprintf("Variant changed to %s", parts[1]))
+		m.add("meta", fmt.Sprintf("Variant changed to %s", variantLabel(value)))
 		return nil
 	case "/provider":
 		if len(parts) < 2 {
