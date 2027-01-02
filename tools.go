@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/josuebrunel/jokod/internal/output"
@@ -99,8 +98,7 @@ func runTool(ctx context.Context, root *os.Root, name string, a toolArgs, planMo
 		cmd := exec.CommandContext(ctx, "bash", "-c", a.Command)
 		cmd.Dir = root.Name()
 		// Kill the whole process group on cancel, not just bash.
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+		configureProcessGroup(cmd)
 		cmd.WaitDelay = 2 * time.Second
 		out, err := cmd.CombinedOutput()
 		exitCode := 0

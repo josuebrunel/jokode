@@ -5,6 +5,8 @@ import (
 	"os"
 )
 
+var version = "dev"
+
 func main() {
 	opts, err := parseArgs(os.Args[1:])
 	if err != nil {

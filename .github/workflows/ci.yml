@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
 
@@ -10,7 +11,8 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  vet:
+    name: Vet
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,11 +26,51 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+  build:
+    name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: vet
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
       - name: Build
-        run: go build -o jokod-bin .
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p dist
+          ext=""
+          if [ "${{ matrix.goos }}" = "windows" ]; then ext=".exe"; fi
+          VERSION=$(git describe --tags --always --dirty)
+          go build -trimpath -ldflags="-s -w -X main.version=$VERSION" \
+            -o "dist/jokod-${{ matrix.goos }}-${{ matrix.goarch }}${ext}" .
 
       - name: Upload binary
         uses: actions/upload-artifact@v4
         with:
-          name: jokod-linux-amd64
-          path: jokod-bin
+          name: jokod-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*
+          if-no-files-found: error

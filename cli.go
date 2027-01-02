@@ -320,6 +320,7 @@ func parseArgs(args []string) (cliOptions, error) {
 }
 
 func printUsage(w io.Writer) {
+	fmt.Fprintf(w, "jokod %s\n\n", version)
 	fmt.Fprintln(w, "Usage: jokod [command] [flags]")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Commands:")

@@ -273,6 +273,8 @@ go test ./...
 go build -o jokod .
 ```
 
+CI builds static binaries for Linux, macOS, and Windows (`amd64`/`arm64`, with Windows on `amd64`) and uploads each as an artifact. Pushing a `v*` tag creates a GitHub release with all binaries, `checksums.txt`, and generated release notes. Builds embed the version from `git describe` via `-X main.version` and show it in `jokod --help`.
+
 ## Architecture
 
 The codebase is split into a thin presentation/composition layer and small
