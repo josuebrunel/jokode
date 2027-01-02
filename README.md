@@ -60,7 +60,7 @@ Download `jokod-windows-amd64.exe` from the latest release, verify it against `c
 ```bash
 git clone https://github.com/josuebrunel/jokode.git
 cd jokode
-go build -ldflags="-X main.version=$(git describe --tags --always --dirty)" -o jokod .
+go build -ldflags="-X github.com/josuebrunel/jokod/internal/cli.Version=$(git describe --tags --always --dirty)" -o jokod .
 go install .
 ```
 
@@ -98,7 +98,7 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 - **Headless automation**: `jokod run` supports NDJSON event streams (`--json`), Plan/Build selection (`--mode`), turn limits (`--max-turns`), overall timeouts (`--timeout`), prompts from files or stdin, signal-aware cancellation that saves progress, and deterministic exit codes
 - **TUI**: Bubble Tea v2 with a transcript sidebar, collapsed thoughts (including inline `<thought>` blocks, expanded via `Ctrl+O` with `Thought: <duration>` headers), dynamic action status (`Waiting for model…`, `Thinking…`, `Preparing shell command…`, `Running shell…` with the active command and streamed output tail), run meta lines with duration and tok/s, token usage, and diff viewer
 - **Response formatting**: Assistant replies render a lightweight Markdown view with styled headings, bold/italic/emphasis, inline code, links, bullet/numbered/task lists, blockquotes, tables, horizontal rules, and syntax-highlighted fenced code blocks; `/copy` and drag selection keep the underlying response text
-- **Popup pickers**: `/models`, `/variant`, `/provider`, `/sessions`, `/resume`, and `/search` results open centered popups with search/filter, arrow-key selection, and Enter confirm; provider switching shows active/key state, session/search pickers resume the selected session, and Esc closes without wiping the transcript
+- **Popup pickers**: `/models`, `/variant`, `/provider`, `/sessions`, `/resume`, `/search` results, and `/mcp` servers open centered popups with search/filter, arrow-key selection, and Enter confirm; provider switching shows active/key state, session/search pickers resume the selected session, `Ctrl+D` deletes a session or removes an MCP server after `y` confirmation, and Esc closes without wiping the transcript
 - **API key prompt**: Type, bracketed-paste, or `Ctrl+V` an API key, masked while entering
 - **Slim read tool**: Optional offset/limit (default 200 lines), numbered lines, remaining lines note
 - **Local code navigation**: Root-confined read-only `grep` (regex/literal, include/exclude globs, context lines, result caps), `glob` (`*`, `?`, `**`, sorted/capped), and `ls` (depth-limited tree) that skip `.git`, `vendor`, `node_modules`, and gitignored files
@@ -123,16 +123,16 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 - **One-off CLI overrides**: `--provider`, `--model`, `--variant`, and `--base-url` for a single run without saving
 - **Model picker**: `/models` opens a searchable modal with Favorites pinned on top, provider labels, catalog display names, favorite/unfavorite with `Ctrl+F`, and a variant picker with `Ctrl+V`
 - **Model variants**: `/variant` opens a selectable variant popup (`default`, `low`, `medium`, `high`); `/variant <name>` sets one directly
-- **Slash commands**: `/clear`, `/compact`, `/copy`, `/init`, `/undo`, `/provider`, `/models`, `/variant`, `/exit`, `/quit`, `/sessions`, `/resume`, `/search`
+- **Slash commands**: `/clear`, `/compact`, `/copy`, `/init`, `/undo`, `/provider`, `/models`, `/mcp`, `/variant`, `/exit`, `/quit`, `/sessions`, `/resume`, `/search`
 - **Clipboard**: Drag in the transcript to select and copy text; `/copy` copies the last assistant response; `Ctrl+V` in the prompt pastes text or reads an image from the system clipboard, saves it under `.jokod/images/`, and inserts the image path into the prompt
 - **Command autocomplete**: Type `/` to open the command menu; Up/Down navigate, Tab completes, Enter runs or asks for arguments
 - **Prompt history**: Up/Down in the prompt cycles through user messages from the current or resumed session and restores your draft
 - **Growing prompt**: The prompt expands with wrapped or multiline input up to the available terminal height so the whole draft stays visible
 - **In-process messages**: Submit a new prompt while the model is thinking or a tool is running; it queues in the transcript and is injected into the conversation at the next safe point
-- **Sessions & search**: SQLite at `~/.jokod/jokod.db` with FTS5 full-text search; sessions are saved incrementally after each completed turn and only after at least one user/assistant exchange
+- **Sessions & search**: SQLite at `~/.jokod/jokod.db` with FTS5 full-text search; sessions are saved incrementally after each completed turn and only after at least one user/assistant exchange; `/sessions` supports `Ctrl+D` deletion with confirmation (deleting the current session starts a fresh one)
 - **Web tools**: Search (DuckDuckGo) and fetch (HTML to Markdown, passage selection, caching, host approval)
 - **Diff rendering**: Side-by-side at 120+ columns, unified below, syntax highlighting via chroma
-- **MCP support**: Model Context Protocol via the official Go SDK, off by default; when `mcp_servers` is configured, one lazy `mcp(action, server, tool, args)` tool supports `list`/`describe`/`call` with `allowed_tools`/`safe_tools`, selectable approval prompts, Plan mode refusal for unsafe tools, filtered output, and subprocess cleanup on exit
+- **MCP support**: Model Context Protocol via the official Go SDK, off by default; configure servers with `jokod mcp add ...` or `/mcp add ...` (plus `list`/`remove` and a `/mcp` picker), and when `mcp_servers` is configured one lazy `mcp(action, server, tool, args)` tool supports `list`/`describe`/`call` with `allowed_tools`/`safe_tools`, selectable approval prompts, Plan mode refusal for unsafe tools, filtered output, and subprocess cleanup on exit
 
 ## Commands
 
@@ -151,6 +151,7 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 | `Ctrl+F` | Favorite/unfavorite highlighted model (when picker is open) |
 | `Ctrl+V` | Open variant picker in the model picker (`default`, `low`, `medium`, `high`) |
 | `Ctrl+U` | Clear model search or API key input |
+| `Ctrl+D` | Delete the selected session (or remove the selected MCP server); confirm with `y`, cancel with `n`/`Esc` |
 | `Ctrl+V` | Paste text or an image path into the prompt; or paste into the API key prompt or model search. Images are saved under `.jokod/images/` |
 | `Esc` | Close the model picker, cancel the API key prompt, or deny a permission prompt |
 | `Up` / `Down`, `Enter` | Select and confirm a permission choice |
@@ -162,10 +163,13 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 | `/init` | Initialize a new session |
 | `/provider [name]` | Open the provider picker, or switch directly by name |
 | `/models [provider]` | Open model picker (optionally filtered by provider) |
+| `/mcp [list]` | Open the MCP server picker (`Enter` shows details, `Ctrl+D` removes with confirmation) |
+| `/mcp add [--env K=V] [--allowed-tools a,b] [--safe-tools c] <name> <command> [args...]` | Add or update an MCP server in `config.json` and reload it live |
+| `/mcp remove <name>` | Remove a configured MCP server |
 | `/variant [name]` | Open the variant picker, or set and save a variant directly |
 | `/exit` | Exit the application |
 | `/quit` | Exit the application |
-| `/sessions` | Open the saved-session picker |
+| `/sessions` | Open the saved-session picker (`Ctrl+D` deletes with confirmation) |
 | `/resume [id]` | Open the session picker, or resume directly by id |
 | `/search <words>` | Search message history and open a results picker |
 
@@ -184,6 +188,9 @@ jokod sync                    # sync catalog.json from the repo into SQLite
 | `jokod sync [source]` / `jokod --sync` | Fetch `catalog.json` (repo URL or local path) and update SQLite |
 | `jokod permissions [list]` | List saved tool permission rules |
 | `jokod permissions allow\|deny\|ask <tool[:target]>` | Save a permission rule (including an explicit `ask` override) |
+| `jokod mcp [list]` | List configured MCP servers |
+| `jokod mcp add [flags] <name> <command> [args...]` | Add or update an MCP server (`--env KEY=VALUE`, `--allowed-tools a,b`, `--safe-tools c`) |
+| `jokod mcp remove <name>` | Remove a configured MCP server |
 | `jokod --provider ... --model ... --variant ... --base-url ...` | One-off runtime overrides |
 | `jokod --bash-timeout <duration>` | Override the bash command timeout for this run (default 2m) |
 | `jokod --context-limit <n>` / `--output-limit <n>` | Override catalog context/output limits for this run |
@@ -375,7 +382,18 @@ Run `jokod models` to see the full catalog, or `jokod models <provider>` for one
 
 ### MCP servers
 
-MCP is off by default: the `mcp` tool is only exposed to the model when `mcp_servers` has at least one entry in `~/.jokod/config.json` (server definitions are never read from project files). Each server can restrict callable tools with `allowed_tools`, mark read-only tools with `safe_tools`, and receive extra environment variables:
+MCP is off by default: the `mcp` tool is only exposed to the model when `mcp_servers` has at least one entry in `~/.jokod/config.json` (server definitions are never read from project files).
+
+Add a server from the CLI (flags go before `<name>`; everything after `<command>` is passed to the server verbatim):
+
+```bash
+jokod mcp add --env DEBUG=0 --allowed-tools read_file,list_directory --safe-tools read_file \
+  filesystem npx -y @modelcontextprotocol/server-filesystem /tmp
+jokod mcp list
+jokod mcp remove filesystem
+```
+
+The same setup is available inside the TUI: `/mcp add ...` saves and reloads the server live, `/mcp remove <name>` removes it, and `/mcp` opens a picker of configured servers (`Enter` shows details, `Ctrl+D` removes with confirmation). Each server can restrict callable tools with `allowed_tools`, mark read-only tools with `safe_tools`, and receive extra environment variables:
 
 ```json
 {
@@ -413,53 +431,51 @@ go build -o jokod .
 jokod --help
 ```
 
-CI builds static binaries for Linux, macOS, and Windows (`amd64`/`arm64`, with Windows on `amd64`) and uploads each as an artifact. Pushing a `v*` tag creates a GitHub release with all binaries, `checksums.txt`, and generated release notes. Builds embed the version from `git describe` via `-X main.version` and show it in `jokod --help`.
+CI builds static binaries for Linux, macOS, and Windows (`amd64`/`arm64`, with Windows on `amd64`) and uploads each as an artifact. Pushing a `v*` tag creates a GitHub release with all binaries, `checksums.txt`, and generated release notes. Builds embed the version from `git describe` via `-X github.com/josuebrunel/jokod/internal/cli.Version` and show it in `jokod --help`.
 
 ## Architecture
 
-The codebase is split into a thin presentation/composition layer and small
-internal packages with one-way dependencies. UI components never own storage or
-agent rules, and reusable pure logic lives under `internal/`:
+The codebase follows a clean (onion) architecture: the root holds only the thin
+entry point, and dependencies point inward from presentation to application to
+domain. Each layer lives under `internal/` and is testable on its own:
 
 ```
-jokode/
-├── main.go              # CLI entry point
-├── llm.go               # LLM message and tool-call types
-├── agent.go             # Agent loop, streaming, parallel tool batches, steering, pruning, permissions
-├── tools.go             # Tool schemas and execution (files, bash)
-├── runtime.go           # Runtime setup, TUI/headless runners, session save
-├── cli.go               # Arguments, help, sessions/models/sync/permissions output
-├── config.go            # config.json providers/settings/migrations
-├── permissions.go       # Permission repository backed by config.json
-├── session.go           # SQLite sessions/messages + FTS5
-├── catalog.go           # Embedded catalog.json + SQLite catalog sync
-├── cost.go              # Model limits/pricing, cost math, and budget caps
-├── compaction.go        # Token-aware compaction, summaries, estimator
-├── bash.go              # Bash timeout, streaming capture, background jobs
-├── checkpoint.go        # Per-turn workspace checkpoints and undo/restore
-├── guard.go             # Dangerous bash command patterns and guardrail actions
-├── catalog.json         # Curated providers and recent models from opencode/models.dev
-├── web.go / mcp.go      # Web tools and Model Context Protocol adapters
-├── clipboard.go         # Bubble Tea clipboard/OSC 52 bridge
-├── picker.go / keyprompt.go
-├── ui_theme.go          # Theme, colors, formatting helpers
-├── ui_model.go          # UI model state, history, transcript blocks, rendering
-├── ui_update.go         # Message/event loop and input handling
-├── ui_commands.go       # Slash commands and session actions
-├── listpicker.go        # Searchable provider/session/search popups
-├── ui_markdown.go       # Assistant Markdown formatting and syntax highlighting
-├── ui_approval.go       # Selectable permission decision prompt
-├── ui_selection.go      # Transcript mouse selection and mode styling
-├── ui_status.go         # Action-specific status line
-├── ui_view.go           # Layout, prompt, sidebar, and top-level view
+.
+├── main.go                    # Entry point: os.Exit(cli.Main(...))
 └── internal/
-    ├── clipboard/       # System clipboard read/write adapter
-    ├── diff/            # Diff generation and syntax-highlighted rendering
-    ├── output/          # Shell output filtering and truncation
-    ├── permissions/     # Permission rule normalization and precedence
-    ├── project/         # AGENTS.md project notes loading
-    └── reasoning/       # Inline <thought> stream parser
+    ├── domain/                # Innermost layer: entities, value objects, pure rules (no I/O layers)
+    │                          #   Message/ToolCall, Session/SessionSummary/SearchResult,
+    │                          #   Provider/Config/RuntimeConfig, pricing & budgets, bash guard,
+    │                          #   catalog/catalog parsing, MCP config types
+    ├── app/                   # Application layer: use cases and agent loop
+    │                          #   Agent (streaming, retries, tools, compaction, steering),
+    │                          #   tool schemas/execution (files, nav, patch, bash, web, MCP),
+    │                          #   checkpoints, session save/restore helpers, MCP setup parsing
+    ├── infra/                 # Adapters implementing persistence and external systems
+    │   ├── store/             # SQLite sessions/messages/FTS5 + catalog + config.json + permissions
+    │   └── mcp/               # MCP manager over the official Go SDK (lazy server sessions/cleanup)
+    ├── ui/                    # Presentation: Bubble Tea TUI model, commands, pickers, markdown, theme
+    ├── cli/                   # Presentation/composition root: args, help, commands, TUI/headless runners,
+    │                          #   logging setup, NDJSON events
+    ├── appdir/                # ~/.jokod path resolution
+    ├── format/                # Shared display formatting helpers (Clean, Short, Kilo, Pct)
+    ├── clipboard/             # System clipboard read/write adapter
+    ├── diff/                  # Diff generation and syntax-highlighted rendering
+    ├── output/                # Shell output filtering and truncation
+    ├── permissions/           # Permission rule normalization and precedence
+    ├── project/               # AGENTS.md project notes loading
+    ├── reasoning/             # Inline <thought> stream parser
+    ├── trace/                 # Structured, redacted JSON-line debug logger
+    └── testutil/              # Shared test fakes and fixtures (fake provider, temp store, SSE builders)
 ```
+
+Layer boundaries:
+
+- `domain` imports only `std` + `format`; it has no storage, UI, or process dependencies.
+- `app` depends on `domain` and defines narrow ports (`Store`, `MCPClient`, `SessionSaver`) that `infra` adapters satisfy.
+- `infra/store` and `infra/mcp` implement those ports; they never import `app`, `ui`, or `cli`.
+- `ui` depends on `app` and `domain` plus a small `Store` port implemented by `infra/store`.
+- `cli` is the composition root that wires concrete stores, the MCP manager, the agent, and the TUI/headless runners.
 
 ## License
 
